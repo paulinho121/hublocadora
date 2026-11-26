@@ -85,7 +85,8 @@ export function OrderChat({ groupKey, companyId, counterpartName }: OrderChatPro
     if (!body || sending) return;
     setSending(true);
     try {
-      const { error } = await supabase.from('order_messages').insert({ group_key: groupKey, company_id: companyId, body });
+      // Pela função do banco: confere se a pessoa participa do pedido
+      const { error } = await supabase.rpc('send_order_message', { p_group_key: groupKey, p_company_id: companyId, p_body: body });
       if (error) throw error;
       setText('');
       queryClient.invalidateQueries({ queryKey });
