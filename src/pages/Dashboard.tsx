@@ -1108,9 +1108,13 @@ export default function Dashboard() {
                );
              };
 
-             // Número da OS do cliente
+             // Número de controle (OS) do cliente
              const osLine = (o: any) => o.client_os_number
-               ? <p className="text-sm text-zinc-400 flex gap-2"><FileTextIcon className="h-4 w-4 text-primary shrink-0 mt-0.5" /> {o._direction === 'sent' ? 'Sua OS' : 'OS do cliente'}: <span className="font-semibold text-zinc-200">{o.client_os_number}</span></p>
+               ? <p className="text-sm text-zinc-400 flex gap-2"><FileTextIcon className="h-4 w-4 text-primary shrink-0 mt-0.5" /> {o._direction === 'sent' ? 'Seu controle' : 'Controle do cliente'}: <span className="font-semibold text-zinc-200">{o.client_os_number}</span></p>
+               : null;
+             // Selo do número de controle na lista de pedidos
+             const osChip = (o: any) => o.client_os_number
+               ? <span className="inline-flex items-center max-w-full rounded-md bg-primary/10 text-primary text-[11px] font-bold px-1.5 py-0.5 truncate">{o.client_os_number}</span>
                : null;
 
              // Cliente: um código de recebimento por locadora (vale para todos os itens dela)
@@ -1389,7 +1393,7 @@ export default function Dashboard() {
                                  <span className="absolute -top-1.5 -right-1.5 h-5 min-w-5 px-1 rounded-full bg-primary text-white text-[11px] font-bold flex items-center justify-center">{items.length}</span>
                                </div>
                                <div className="min-w-0 flex-1 space-y-1">
-                                 {directionBadge(lead)}
+                                 <div className="flex flex-wrap items-center gap-2">{directionBadge(lead)}{osChip(lead)}</div>
                                  <p className="font-black text-zinc-100 tracking-tight uppercase truncate">{label || `${items.length} equipamentos`}</p>
                                  <p className="text-xs text-zinc-500 truncate">{names}</p>
                                  {hasUnread(items) && <p className="text-[11px] font-bold text-primary flex items-center gap-1"><MessageCircle className="h-3 w-3" /> Nova mensagem</p>}
@@ -1429,7 +1433,7 @@ export default function Dashboard() {
                                  : <Package className="h-5 w-5 text-zinc-500" />}
                              </div>
                              <div className="min-w-0 flex-1 space-y-1">
-                               {directionBadge(o)}
+                               <div className="flex flex-wrap items-center gap-2">{directionBadge(o)}{osChip(o)}</div>
                                <p className="font-black text-zinc-100 tracking-tight uppercase truncate">{o.equipment?.name}</p>
                                <p className="text-xs text-zinc-500 truncate">
                                  {counterpart(o)} · {periodLine(o)} · {o.quantity || 1} un.

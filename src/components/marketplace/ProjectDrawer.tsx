@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import {
   X, Minus, Plus, Trash2, Clapperboard, CalendarDays, Package,
   CheckCircle2, Loader2, AlertCircle, FolderOpen, Truck, MapPin,
-  User as UserIcon, ArrowRight, Sparkles, ShoppingBag,
+  User as UserIcon, ArrowRight, Sparkles, ShoppingBag, Hash,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { format, parseISO, addDays, isBefore, startOfDay } from 'date-fns';
@@ -535,6 +535,28 @@ export function ProjectDrawer() {
                     )}
                   </div>
 
+                  {/* Número de controle do próprio cliente (para saber para onde vai o pedido) */}
+                  {state.items.length > 0 && (
+                    <div>
+                      <label htmlFor="client-os" className="flex items-center gap-2 mb-2">
+                        <Hash className="w-3.5 h-3.5 text-primary" />
+                        <span className="text-[11px] font-semibold text-zinc-500">Seu número de controle (opcional)</span>
+                      </label>
+                      <input
+                        id="client-os"
+                        type="text"
+                        maxLength={40}
+                        value={clientOs}
+                        onChange={e => setClientOs(e.target.value)}
+                        placeholder="Ex: OS 0153, Comercial Verão, Set 2"
+                        className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-primary/50 focus:ring-1 focus:ring-primary/20 transition-all"
+                      />
+                      <p className="text-[11px] text-zinc-500 mt-1.5">
+                        Sua OS ou referência interna. Aparece na lista de pedidos, no pedido e no contrato, para você saber para onde vai cada pedido.
+                      </p>
+                    </div>
+                  )}
+
                   {/* Agenda: gravação (cobrada) + retirada e devolução (dias úteis) */}
                   {state.items.length > 0 && (
                   <div className="space-y-4">
@@ -640,28 +662,12 @@ export function ProjectDrawer() {
                           <Plus className={`w-4 h-4 text-primary transition-transform ${showDetails ? 'rotate-45' : ''}`} />
                           Adicionar detalhes (opcional)
                         </span>
-                        {!showDetails && (state.projectName || notes || clientOs) && (
+                        {!showDetails && (state.projectName || notes) && (
                           <span className="text-[11px] text-zinc-500 font-medium">preenchido</span>
                         )}
                       </button>
                       {showDetails && (
                         <div className="flex flex-col gap-3 mt-3">
-                          <div>
-                            <label htmlFor="client-os" className="block text-[11px] font-semibold text-zinc-500 mb-1.5">
-                              Nº da sua OS (ordem de serviço)
-                            </label>
-                            <input
-                              id="client-os"
-                              type="text"
-                              inputMode="text"
-                              maxLength={40}
-                              value={clientOs}
-                              onChange={e => setClientOs(e.target.value)}
-                              placeholder="Ex: OS-2026-0153"
-                              className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-primary/50 focus:ring-1 focus:ring-primary/20 transition-all"
-                            />
-                            <p className="text-[11px] text-zinc-500 mt-1">Aparece no pedido e no contrato, para você conciliar com o seu controle.</p>
-                          </div>
                           <div>
                             <label className="block text-[11px] font-semibold text-zinc-500 mb-1.5">
                               Nome da produção

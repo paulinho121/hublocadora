@@ -6,7 +6,9 @@
 --
 -- Rode no Supabase → SQL Editor, em DUAS etapas:
 --   ETAPA 1: só confere (não altera nada).
---   ETAPA 2: faz backup completo no schema backup_20261126 e depois zera.
+--   ETAPA 2: faz backup completo num schema novo (backup_AAAAMMDD_HHMM, com a data e
+--            a hora da execução) e depois zera. Pode rodar quantas vezes quiser:
+--            cada execução guarda o seu próprio backup.
 -- ==============================================================================
 
 
@@ -37,16 +39,19 @@ WHERE to_regclass('public.' || t.tabela) IS NOT NULL;
 
 BEGIN;
 
--- 2a. Backup de todas as tabelas do schema public (para desfazer: backup_20261126.<tabela>)
-CREATE SCHEMA IF NOT EXISTS backup_20261126;
-
+-- 2a. Backup de todas as tabelas do schema public num schema novo a cada execução
+--     (o nome aparece na conferência final; para desfazer: <schema>.<tabela>)
 DO $$
-DECLARE r record;
+DECLARE
+  r record;
+  v_schema text := 'backup_' || to_char(now() AT TIME ZONE 'America/Sao_Paulo', 'YYYYMMDD_HH24MI');
 BEGIN
+  EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I', v_schema);
   FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
-    EXECUTE format('DROP TABLE IF EXISTS backup_20261126.%I', r.tablename);
-    EXECUTE format('CREATE TABLE backup_20261126.%I AS TABLE public.%I', r.tablename, r.tablename);
+    EXECUTE format('DROP TABLE IF EXISTS %I.%I', v_schema, r.tablename);
+    EXECUTE format('CREATE TABLE %I.%I AS TABLE public.%I', v_schema, r.tablename, r.tablename);
   END LOOP;
+  PERFORM set_config('cinehub.backup_schema', v_schema, true);
 END $$;
 
 -- 2b. Zera os pedidos e tudo o que depende deles
@@ -80,8 +85,9 @@ END $$;
 -- 2d. Equipamentos disponíveis (o estoque é o total de unidades; não precisa mexer)
 UPDATE public.equipments SET status = 'available' WHERE status <> 'available';
 
--- 2e. Conferência final: tudo zerado e os equipamentos disponíveis
-SELECT 'pedidos' AS item, count(*)::text AS valor FROM public.bookings
+-- 2e. Conferência final: tudo zerado, os equipamentos disponíveis e onde ficou o backup
+SELECT 'backup salvo em' AS item, current_setting('cinehub.backup_schema', true) AS valor
+UNION ALL SELECT 'pedidos', count(*)::text FROM public.bookings
 UNION ALL SELECT 'entregas', count(*)::text FROM public.deliveries
 UNION ALL SELECT 'contratos', count(*)::text FROM public.rental_contracts
 UNION ALL SELECT 'equipamentos disponíveis',
@@ -93,7 +99,8 @@ COMMIT;
 
 -- ==============================================================================
 -- (EMERGÊNCIA) DESFAZER — só se precisar voltar ao estado anterior.
--- Recoloca os pedidos e o resto a partir do backup. Para rodar, tire os "--".
+-- Recoloca os pedidos e o resto a partir do backup. Troque backup_20261126 pelo
+-- nome mostrado na conferência final ("backup salvo em") e tire os "--".
 -- ==============================================================================
 -- BEGIN;
 -- INSERT INTO public.projects         SELECT * FROM backup_20261126.projects;
