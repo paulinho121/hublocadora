@@ -19,6 +19,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { isClosedDay, todayStr, weekdayShort, formatShootDays } from '@/lib/schedule';
 import { ShootDaysPicker } from './ShootDaysPicker';
+import { OrderPlacedDialog } from './OrderPlacedDialog';
+import { markNewOrder } from '@/lib/orderAlerts';
 
 // ─── Availability per item ────────────────────────────────────────────────────
 
@@ -67,6 +69,8 @@ export function ProjectDrawer() {
   const [freeMap, setFreeMap]           = useState<Record<string, number>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [results, setResults]           = useState<BookingResult[] | null>(null);
+  // Pedido enviado: popup com "Ver meus pedidos" / "Continuar locando"
+  const [placed, setPlaced]             = useState<BookingResult[] | null>(null);
   const [deliveryMethod, setDeliveryMethod] = useState<'pickup' | 'delivery'>('pickup');
   const [deliveryAddress, setDeliveryAddress] = useState('');
   const [deliveryContact, setDeliveryContact] = useState('');
@@ -232,10 +236,25 @@ export function ProjectDrawer() {
       queryClient.invalidateQueries({ queryKey: ['marketplace-active-bookings'] });
     }
 
-    setResults(out);
     setIsSubmitting(false);
 
-    if (fail === 0) { clearCart(); setNotes(''); setClientOs(''); setShowDetails(false); }
+    if (ok === 0) {
+      // Nada foi enviado: os erros aparecem no próprio carrinho
+      setResults(out);
+      return;
+    }
+
+    // Enviado (todo ou em parte): fecha o carrinho e mostra onde ficam os pedidos
+    if (fail === 0) {
+      clearCart(); setNotes(''); setClientOs(''); setShowDetails(false);
+    } else {
+      // Os que foram enviados saem do carrinho (não podem ser enviados de novo)
+      const sentNames = new Set(out.filter(r => r.success).map(r => r.name));
+      state.items.filter(i => sentNames.has(i.equipment.name)).forEach(i => removeItem(i.equipment.id));
+    }
+    markNewOrder();
+    closeDrawer();
+    setPlaced(out);
   };
 
   const allOk = Object.values(availMap).length > 0 &&
@@ -245,6 +264,14 @@ export function ProjectDrawer() {
 
   // ── backdrop + panel ───────────────────────────────────────────────────────
   return (
+    <>
+    {placed && (
+      <OrderPlacedDialog
+        results={placed}
+        onViewOrders={() => { setPlaced(null); navigate('/dashboard?tab=bookings'); }}
+        onContinue={() => setPlaced(null)}
+      />
+    )}
     <AnimatePresence>
       {state.isDrawerOpen && (
         <>
@@ -734,5 +761,6 @@ export function ProjectDrawer() {
         </>
       )}
     </AnimatePresence>
+    </>
   );
 }

@@ -74,6 +74,7 @@ import { InventoryStatusReport } from '@/components/dashboard/InventoryStatusRep
 import { InternalTransfersSection } from '@/components/dashboard/InternalTransfersSection';
 import { PendingActions, buildPendingActions } from '@/components/dashboard/PendingActions';
 import { OrderChat } from '@/components/dashboard/OrderChat';
+import { clearNewOrder } from '@/lib/orderAlerts';
 import { AddItemsModal } from '@/components/dashboard/AddItemsModal';
 import { KeyRound, MessageCircle, FileText as FileTextIcon } from 'lucide-react';
 import { OverviewHero } from '@/components/dashboard/OverviewHero';
@@ -218,6 +219,11 @@ export default function Dashboard() {
     selectedSubrentalType: 'branch' | 'external' | null;
     subrentalOptions: Array<{ id: string; name: string; city?: string; state?: string; type: 'branch' | 'external' }>;
   } | null>(null);
+
+  // Abriu a lista de pedidos: o destaque de "pedido enviado" some
+  useEffect(() => {
+    if (activeTab === 'bookings') clearNewOrder();
+  }, [activeTab]);
 
   // iFood Real-Time Notification State
   const queryClient = useQueryClient();

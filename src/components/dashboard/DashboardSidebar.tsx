@@ -24,6 +24,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useTenant } from "@/contexts/TenantContext";
 import { NotificationCenter } from "./NotificationCenter";
 import { motion } from "motion/react";
+import { useNewOrderFlag } from "@/lib/orderAlerts";
 
 interface SidebarProps {
   activeTab: string;
@@ -34,6 +35,8 @@ interface SidebarProps {
 export function DashboardSidebar({ activeTab, onTabChange, companyName }: SidebarProps) {
   const { user, profile, signOut } = useAuth();
   const { isAdmin, company } = useTenant();
+  // Pedido recém-enviado ainda não visto: destaca "Pedidos"
+  const newOrder = useNewOrderFlag();
 
   const ROLE_LABEL: Record<string, string> = {
     admin: 'Administrador',
@@ -141,6 +144,7 @@ export function DashboardSidebar({ activeTab, onTabChange, companyName }: Sideba
       <nav className={cn("flex-1 space-y-1.5 overflow-y-auto custom-scrollbar transition-all duration-300", isCollapsed ? "px-2" : "px-4")}>
         {menuItems.map((item) => {
           const isActive = activeTab === item.id;
+          const highlight = item.id === 'bookings' && newOrder && !isActive;
           return (
             <button
               key={item.id}
@@ -164,10 +168,15 @@ export function DashboardSidebar({ activeTab, onTabChange, companyName }: Sideba
               )}
               
               <div className={cn("flex items-center relative z-10", isCollapsed ? "justify-center" : "gap-3.5")}>
-                <item.icon className={cn("h-4 w-4 transition-transform duration-500", isActive && "scale-110")} />
+                <item.icon className={cn("h-4 w-4 transition-transform duration-500", isActive && "scale-110", highlight && "text-primary")} />
                 {!isCollapsed && (
                   <span className={cn("transition-all animate-in fade-in duration-300", isActive ? "translate-x-0.5" : "translate-x-0")}>
                     {item.label}
+                  </span>
+                )}
+                {highlight && (
+                  <span className={cn("rounded-full bg-primary text-white text-[10px] font-bold normal-case tracking-normal px-2 py-0.5 animate-pulse", isCollapsed && "absolute -top-2 -right-2 px-1.5")}>
+                    {isCollapsed ? '1' : 'Novo'}
                   </span>
                 )}
               </div>

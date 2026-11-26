@@ -16,6 +16,7 @@ import { RealtimeSync } from '@/components/RealtimeSync';
 import { ConfirmHost } from '@/components/ui/confirm-dialog';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
 import { applyTheme, useTheme } from '@/lib/theme';
+import { useNewOrderFlag } from '@/lib/orderAlerts';
 import { ProtectedRoute } from '@/components/auth/ProtectedRoute';
 import { AdminRoute } from '@/components/auth/AdminRoute';
 import { queryClient } from '@/lib/react-query';
@@ -77,6 +78,8 @@ function Navbar() {
   const { user, profile, signOut } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  // Pedido novo ainda não visto: destaca "Meu painel"
+  const newOrder = useNewOrderFlag();
   // No celular o painel tem cabeçalho próprio; "Sair" fica no "Menu" da barra de baixo
   const hideOnMobile = location.pathname === '/dashboard';
 
@@ -96,7 +99,14 @@ function Navbar() {
             <CineHubLogo />
           </Link>
           <nav className="hidden md:flex items-center space-x-8 text-xs font-semibold text-muted-foreground ">
-            <NavLink to="/dashboard" className={({isActive}) => isActive ? "text-primary" : "hover:text-foreground transition-all"}>Meu painel</NavLink>
+            <NavLink to={newOrder ? '/dashboard?tab=bookings' : '/dashboard'} className={({isActive}) => `relative inline-flex items-center gap-2 ${isActive ? "text-primary" : "hover:text-foreground transition-all"}`}>
+              Meu painel
+              {newOrder && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-primary px-2 py-0.5 text-[11px] font-bold text-white animate-pulse">
+                  Pedido enviado
+                </span>
+              )}
+            </NavLink>
             <ProjectNavButton />
             {profile?.role === 'admin' && (
               <NavLink to="/admin" className={({isActive}) => isActive ? "text-primary" : "hover:text-foreground transition-all"}>Gestão HUB</NavLink>
@@ -163,6 +173,8 @@ function BottomNav() {
   const location = useLocation();
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
+  // Pedido novo ainda não visto: destaca "Pedidos"
+  const newOrder = useNewOrderFlag();
 
   // Fecha o menu ao trocar de página
   useEffect(() => { setMenuOpen(false); }, [location.pathname, location.search]);
@@ -272,14 +284,17 @@ function BottomNav() {
         <nav aria-label="Navegação principal" className="pointer-events-auto flex items-center justify-around w-full max-w-lg bg-zinc-950 border border-zinc-800 p-1.5 rounded-[28px] shadow-[0_8px_30px_rgba(0,0,0,0.12)]">
           {[
             { key: 'home',      label: 'Início',     icon: Home,         active: currentTab === 'overview', onClick: () => goTab('overview') },
-            { key: 'bookings',  label: 'Pedidos',    icon: CalendarDays, active: currentTab === 'bookings', onClick: () => goTab('bookings') },
+            { key: 'bookings',  label: 'Pedidos',    icon: CalendarDays, active: currentTab === 'bookings', onClick: () => goTab('bookings'), alert: newOrder },
             { key: 'inventory', label: 'Inventário', icon: Package,      active: currentTab === 'inventory', onClick: () => goTab('inventory') },
-          ].map(({ key, label, icon: Icon, active, onClick }) => {
+          ].map(({ key, label, icon: Icon, active, onClick, alert }: { key: string; label: string; icon: typeof Home; active: boolean; onClick: () => void; alert?: boolean }) => {
             const on = active && !menuOpen;
+            // Pedido recém-enviado: "Pedidos" aparece com nome e um ponto pulsando até ser aberto
+            const highlight = !!alert && !on;
             return (
-              <button key={key} onClick={onClick} className={itemClass(on)} aria-label={label} aria-current={on ? 'page' : undefined}>
+              <button key={key} onClick={onClick} className={`${itemClass(on || highlight)} ${highlight ? 'ring-2 ring-primary/40' : ''}`} aria-label={highlight ? `${label}: pedido enviado` : label} aria-current={on ? 'page' : undefined}>
                 <Icon className="w-5 h-5 shrink-0" />
-                {on && <span className="text-sm font-semibold leading-none">{label}</span>}
+                {(on || highlight) && <span className="text-sm font-semibold leading-none">{label}</span>}
+                {highlight && <span className="absolute top-1.5 right-1.5 flex h-2.5 w-2.5" aria-hidden><span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-75" /><span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-primary" /></span>}
               </button>
             );
           })}
