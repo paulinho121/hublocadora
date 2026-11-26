@@ -21,6 +21,10 @@ import {
 } from 'recharts';
 
 import { Dialog } from '@/components/ui/dialog';
+import { toast } from 'sonner';
+import { friendlyError } from '@/lib/errors';
+import { confirmAction } from '@/components/ui/confirm-dialog';
+import { Trash2 as TrashIcon, Loader2 as SpinnerIcon } from 'lucide-react';
 
 type TabType = 'overview' | 'companies' | 'bookings' | 'users' | 'network' | 'equipment';
 
@@ -173,10 +177,36 @@ export default function Admin() {
         id: string; email: string; full_name: string | null;
         role: string; company_id: string | null;
         created_at: string; updated_at: string; company_name: string | null;
+        last_sign_in_at?: string | null; has_login?: boolean;
       }>;
     },
     enabled: !!profile && profile.role === 'admin',
   });
+
+  // Excluir conta: a pessoa precisa criar conta de novo do zero (V51)
+  const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
+  const handleDeleteUser = async (u: { id: string; full_name: string | null; email: string; company_name: string | null }) => {
+    const ok = await confirmAction({
+      title: `Excluir a conta de ${u.full_name || u.email}?`,
+      description: `A pessoa perde o acesso e precisa criar conta de novo do zero (o e-mail e o CPF/CNPJ ficam livres). `
+        + `Também são apagados os pedidos que ela fez${u.company_name ? `, a empresa ${u.company_name}` : ''}, mensagens e notificações. Não dá para desfazer.`,
+      confirmLabel: 'Excluir conta',
+      destructive: true,
+    });
+    if (!ok) return;
+    setDeletingUserId(u.id);
+    try {
+      const { data, error } = await supabase.rpc('admin_delete_user', { p_user_id: u.id });
+      if (error) throw error;
+      toast.success(typeof data === 'string' ? data : 'Conta excluída.');
+      queryClient.invalidateQueries({ queryKey: ['admin-profiles'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-companies'] });
+    } catch (e) {
+      toast.error(friendlyError(e, 'Não foi possível excluir a conta.'));
+    } finally {
+      setDeletingUserId(null);
+    }
+  };
 
   const approveBooking = useMutation({
     mutationFn: async (id: string) => {
@@ -1278,24 +1308,27 @@ export default function Admin() {
               <table className="w-full text-left min-w-[760px]">
                 <thead className="bg-zinc-900/40">
                   <tr>
-                    {['Usuário', 'E-mail', 'Perfil', 'Empresa', 'Cadastro', 'Último Login'].map((h, i) => (
+                    {['Usuário', 'E-mail', 'Perfil', 'Empresa', 'Cadastro', 'Último Login', ''].map((h, i) => (
                       <th key={i} className="p-5 text-[11px] font-semibold text-zinc-500 ">{h}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-900">
                   {profilesLoading ? (
-                    <tr><td colSpan={6} className="p-16 text-center"><Loader2 className="h-8 w-8 animate-spin text-primary mx-auto" /></td></tr>
+                    <tr><td colSpan={7} className="p-16 text-center"><Loader2 className="h-8 w-8 animate-spin text-primary mx-auto" /></td></tr>
                   ) : filteredProfiles.length === 0 ? (
-                    <tr><td colSpan={6} className="p-16 text-center text-zinc-400 font-semibold text-xs">Nenhum usuário encontrado.</td></tr>
+                    <tr><td colSpan={7} className="p-16 text-center text-zinc-400 font-semibold text-xs">Nenhum usuário encontrado.</td></tr>
                   ) : filteredProfiles.map((p: any) => {
                     const isOnline = !!onlineUsers[p.id];
                     const presenceInfo = onlineUsers[p.id];
-                    const lastLogin = presenceInfo?.last_sign_in_at
-                      ? new Date(presenceInfo.last_sign_in_at).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' })
-                      : p.updated_at
-                        ? new Date(p.updated_at).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' })
-                        : '—';
+                    // Último login real (V51); sem a V51, cai para a última alteração do perfil
+                    const loginAt = presenceInfo?.last_sign_in_at || (p.has_login === undefined ? p.updated_at : p.last_sign_in_at);
+                    const lastLogin = p.has_login === false
+                      ? 'Sem conta de login'
+                      : loginAt
+                        ? new Date(loginAt).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' })
+                        : 'Nunca entrou';
+                    const canDelete = p.role !== 'admin' && p.id !== profile?.id;
 
                     return (
                       <tr key={p.id} className="hover:bg-white/[0.015] transition-colors">
@@ -1333,6 +1366,21 @@ export default function Admin() {
                             </span>
                           ) : (
                             <span className="text-[11px] text-zinc-500 font-medium">{lastLogin}</span>
+                          )}
+                        </td>
+                        <td className="p-5 text-right">
+                          {canDelete && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={deletingUserId === p.id}
+                              onClick={() => handleDeleteUser(p)}
+                              aria-label={`Excluir a conta de ${p.full_name || p.email}`}
+                              className="h-9 px-3 rounded-lg text-xs font-semibold text-zinc-400 hover:text-red-500 hover:bg-red-500/10 gap-1.5"
+                            >
+                              {deletingUserId === p.id ? <SpinnerIcon className="h-3.5 w-3.5 animate-spin" /> : <TrashIcon className="h-3.5 w-3.5" />}
+                              Excluir
+                            </Button>
                           )}
                         </td>
                       </tr>
