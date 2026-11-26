@@ -21,6 +21,10 @@ interface Action {
   detail: string;
   /** Pedido a abrir: id do item ou o project_id (pedido com vários itens) */
   openKey: string;
+  /** Ações do mesmo tipo no mesmo pedido/locadora viram uma só (o pedido anda junto) */
+  group?: string;
+  /** Com quem é o pedido (cliente ou locadora), para o texto agrupado */
+  party?: string;
 }
 
 interface PendingActionsProps {
@@ -81,7 +85,7 @@ export function buildPendingActions({ bookingsReceived, bookingsRequested, pendi
 
     // 2. Sub-locação aguardando meu aceite
     if (d?.subrental_status === 'pending' && fulfiller === tenantId && b.company_id !== tenantId) {
-      actions.push({ id: `sub-${b.id}`, tone: 'urgent', icon: Handshake, title: 'Aceitar sub-locação', detail: `${name(b)} · ${shortDate(b.start_date)}`, openKey: b.id });
+      actions.push({ id: `sub-${b.id}`, tone: 'urgent', icon: Handshake, title: 'Aceitar sub-locação', detail: `${name(b)} · ${shortDate(b.start_date)}`, openKey: keyOf(b), group: `${keyOf(b)}:${b.company_id}`, party: client(b) });
     }
 
     // 3. Preparar e enviar o que já foi aprovado
@@ -89,30 +93,30 @@ export function buildPendingActions({ bookingsReceived, bookingsRequested, pendi
       const st = d?.status || 'pending';
       const soon = b.start_date <= tomorrow;
       if (st === 'pending' || st === 'picking') {
-        actions.push({ id: `pick-${b.id}`, tone: soon ? 'urgent' : 'normal', icon: ClipboardCheck, title: st === 'picking' ? 'Terminar a separação' : 'Separar equipamento', detail: `${name(b)} · sai ${b.start_date <= today ? 'hoje' : shortDate(b.start_date)}`, openKey: b.id });
+        actions.push({ id: `pick-${b.id}`, tone: soon ? 'urgent' : 'normal', icon: ClipboardCheck, title: st === 'picking' ? 'Terminar a separação' : 'Separar equipamento', detail: `${name(b)} · sai ${b.start_date <= today ? 'hoje' : shortDate(b.start_date)}`, openKey: keyOf(b), group: `${keyOf(b)}:${b.company_id}`, party: client(b) });
       } else if (st === 'ready' && b.delivery_method === 'delivery') {
-        actions.push({ id: `ship-${b.id}`, tone: soon ? 'urgent' : 'normal', icon: Truck, title: 'Despachar entrega', detail: `${name(b)} · ${client(b)}`, openKey: b.id });
+        actions.push({ id: `ship-${b.id}`, tone: soon ? 'urgent' : 'normal', icon: Truck, title: 'Despachar entrega', detail: `${name(b)} · ${client(b)}`, openKey: keyOf(b), group: `${keyOf(b)}:${b.company_id}`, party: client(b) });
       }
     }
 
     // 4. Devoluções
     const rev = d?.reverse_logistics_status;
     if (rev === 'requested') {
-      actions.push({ id: `ret-${b.id}`, tone: 'normal', icon: Undo2, title: 'Organizar devolução', detail: `${name(b)} · ${client(b)}`, openKey: b.id });
+      actions.push({ id: `ret-${b.id}`, tone: 'normal', icon: Undo2, title: 'Organizar devolução', detail: `${name(b)} · ${client(b)}`, openKey: keyOf(b), group: `${keyOf(b)}:${b.company_id}`, party: client(b) });
     } else if (rev === 'returned' && b.status !== 'completed') {
-      actions.push({ id: `check-${b.id}`, tone: 'normal', icon: PackageCheck, title: 'Conferir equipamento devolvido', detail: `${name(b)} · ${client(b)}`, openKey: b.id });
+      actions.push({ id: `check-${b.id}`, tone: 'normal', icon: PackageCheck, title: 'Conferir equipamento devolvido', detail: `${name(b)} · ${client(b)}`, openKey: keyOf(b), group: `${keyOf(b)}:${b.company_id}`, party: client(b) });
     } else if (b.status === 'active' && b.end_date < today && !rev) {
-      actions.push({ id: `late-${b.id}`, tone: 'urgent', icon: AlertTriangle, title: 'Devolução atrasada', detail: `${name(b)} · era ${shortDate(b.end_date)} · ${client(b)}`, openKey: b.id });
+      actions.push({ id: `late-${b.id}`, tone: 'urgent', icon: AlertTriangle, title: 'Devolução atrasada', detail: `${name(b)} · era ${shortDate(b.end_date)} · ${client(b)}`, openKey: keyOf(b), group: `${keyOf(b)}:${b.company_id}`, party: client(b) });
     }
 
     // 5. Cliente pediu para remover um item aprovado
     if (b.status === 'approved' && b.removal_requested_at) {
-      actions.push({ id: `rm-${b.id}`, tone: 'normal', icon: Undo2, title: 'Responder remoção de item', detail: `${name(b)} · ${client(b)}`, openKey: b.id });
+      actions.push({ id: `rm-${b.id}`, tone: 'normal', icon: Undo2, title: 'Responder remoção de item', detail: `${name(b)} · ${client(b)}`, openKey: keyOf(b), group: `${keyOf(b)}:${b.company_id}`, party: client(b) });
     }
 
     // 6. Prorrogação pedida pelo cliente
     if (pendingExtensionIds?.has(b.id)) {
-      actions.push({ id: `ext-${b.id}`, tone: 'normal', icon: CalendarPlus, title: 'Responder prorrogação', detail: `${name(b)} · ${client(b)}`, openKey: b.id });
+      actions.push({ id: `ext-${b.id}`, tone: 'normal', icon: CalendarPlus, title: 'Responder prorrogação', detail: `${name(b)} · ${client(b)}`, openKey: keyOf(b), group: `${keyOf(b)}:${b.company_id}`, party: client(b) });
     }
   });
 
@@ -139,9 +143,9 @@ export function buildPendingActions({ bookingsReceived, bookingsRequested, pendi
   bookingsRequested.forEach(b => {
     const d = getDelivery(b);
     if (d?.status === 'delivered' && b.status !== 'completed') {
-      actions.push({ id: `recv-${b.id}`, tone: 'urgent', icon: CheckCircle2, title: 'Confirmar recebimento', detail: `${name(b)} chegou · ${rental(b)}`, openKey: keyOf(b) });
+      actions.push({ id: `recv-${b.id}`, tone: 'urgent', icon: CheckCircle2, title: 'Confirmar recebimento', detail: `${name(b)} chegou · ${rental(b)}`, openKey: keyOf(b), group: `${keyOf(b)}:${b.company_id}`, party: rental(b) });
     } else if (b.status === 'approved' && d?.status === 'ready' && b.delivery_method !== 'delivery') {
-      actions.push({ id: `pickup-${b.id}`, tone: 'normal', icon: Store, title: 'Pronto para retirada', detail: `${name(b)} · ${rental(b)}`, openKey: keyOf(b) });
+      actions.push({ id: `pickup-${b.id}`, tone: 'normal', icon: Store, title: 'Pronto para retirada', detail: `${name(b)} · ${rental(b)}`, openKey: keyOf(b), group: `${keyOf(b)}:${b.company_id}`, party: rental(b) });
     }
     if (b.status === 'active' && !d?.reverse_logistics_status && b.end_date <= tomorrow && !pendingExtensionIds?.has(b.id)) {
       actions.push({
@@ -150,12 +154,32 @@ export function buildPendingActions({ bookingsReceived, bookingsRequested, pendi
         icon: Undo2,
         title: b.end_date < today ? 'Devolução atrasada' : b.end_date === today ? 'Devolver hoje' : 'Devolver amanhã',
         detail: `${name(b)} · peça a devolução ou prorrogue`,
-        openKey: b.id,
+        openKey: keyOf(b),
+        group: `${keyOf(b)}:${b.company_id}`,
+        party: rental(b),
       });
     }
   });
 
-  return actions.sort((a, b) => (a.tone === b.tone ? 0 : a.tone === 'urgent' ? -1 : 1));
+  // O pedido anda junto: a mesma ação para vários itens do mesmo pedido vira uma linha só
+  const merged: Action[] = [];
+  const byGroup = new Map<string, { action: Action; count: number }>();
+  for (const a of actions) {
+    if (!a.group) { merged.push(a); continue; }
+    const key = `${a.title}|${a.group}`;
+    const hit = byGroup.get(key);
+    if (hit) {
+      hit.count += 1;
+      if (a.tone === 'urgent') hit.action.tone = 'urgent';
+      hit.action.detail = `${hit.count} itens do pedido · ${a.party}`;
+    } else {
+      const copy = { ...a };
+      byGroup.set(key, { action: copy, count: 1 });
+      merged.push(copy);
+    }
+  }
+
+  return merged.sort((a, b) => (a.tone === b.tone ? 0 : a.tone === 'urgent' ? -1 : 1));
 }
 
 export function PendingActions(props: PendingActionsProps) {

@@ -5,12 +5,13 @@ import { toast } from 'sonner';
 import { CalendarPlus, CheckCircle2, Loader2, MapPin, PackageCheck, RotateCcw, Store, Truck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { supabase } from '@/lib/supabase';
-import { useDeliveries } from '@/hooks/useDeliveries';
 
 /**
  * Logística reversa do pedido: devolução (cliente leva ou pede coleta) e prorrogação
  * (cliente pede, locadora aprova). As regras ficam no banco (V41): as ações do cliente
  * passam por funções RPC, e a locadora avança a devolução etapa por etapa.
+ *
+ * Vale para o pedido inteiro da locadora: cada ação é aplicada a todos os itens.
  */
 
 type Extension = {
@@ -32,8 +33,22 @@ const optionClass = (active: boolean) =>
     active ? 'bg-primary/10 border-primary/40' : 'bg-zinc-950/60 border-zinc-800 hover:border-zinc-700'
   }`;
 
-export function OrderReturnPanel({ order }: { order: any }) {
+/** Executa as chamadas em sequência e para no primeiro erro */
+async function runAll(calls: (() => PromiseLike<{ error: any }>)[]) {
+  for (const call of calls) {
+    const { error } = await call();
+    if (error) return { error };
+  }
+  return { error: null };
+}
+
+export function OrderReturnPanel({ orders }: { orders: any[] }) {
   const queryClient = useQueryClient();
+  // Itens do pedido da locadora que estão com (ou indo para) o cliente
+  const items = orders.filter(o => ['approved', 'active', 'completed'].includes(o.status));
+  const order = [...(items.length ? items : orders)].sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''))[0];
+  const ids = items.map(o => o.id);
+  const idsKey = ids.join(',');
   const isRenter = order._direction === 'sent';
   const [mode, setMode] = useState<'idle' | 'return' | 'extend'>('idle');
   const [method, setMethod] = useState<'dropoff' | 'pickup'>('dropoff');
@@ -41,42 +56,58 @@ export function OrderReturnPanel({ order }: { order: any }) {
   const [newEnd, setNewEnd] = useState(format(addDays(parseISO(order.end_date), 1), 'yyyy-MM-dd'));
   const [busy, setBusy] = useState(false);
 
-  const { data: deliveries } = useDeliveries({ bookingId: order.id });
-  const delivery: any = deliveries?.[0];
+  const { data: deliveries } = useQuery({
+    queryKey: ['deliveries', 'order-return', idsKey],
+    queryFn: async () => {
+      const { data, error } = await supabase.from('deliveries').select('*').in('booking_id', ids);
+      if (error) throw error;
+      return data || [];
+    },
+    enabled: ids.length > 0,
+  });
+  // A devolução anda junta: a entrega do item mais antigo representa o pedido
+  const delivery: any = deliveries?.find((d: any) => d.booking_id === order.id) || deliveries?.[0];
   const reverse: string = delivery?.reverse_logistics_status || 'not_started';
   const returnStarted = !['not_started', 'cancelled'].includes(reverse);
 
   // Sem a migration V41 a tabela não existe: o painel só esconde a parte de prorrogação
   const { data: extensions } = useQuery({
-    queryKey: ['booking-extensions', order.id],
+    queryKey: ['booking-extensions', idsKey],
     queryFn: async () => {
       const { data, error } = await supabase
         .from('booking_extensions')
         .select('*')
-        .eq('booking_id', order.id)
+        .in('booking_id', ids)
         .order('created_at', { ascending: false });
       if (error) return [] as Extension[];
       return (data || []) as Extension[];
     },
+    enabled: ids.length > 0,
   });
-  const pendingExt = extensions?.find(e => e.status === 'pending');
+  const pendingExts = extensions?.filter(e => e.status === 'pending') ?? [];
+  const pendingExt = pendingExts[0];
+  const pendingTotal = pendingExts.reduce((sum, e) => sum + (e.extra_amount || 0), 0);
   const lastDecided = extensions?.find(e => e.status === 'approved' || e.status === 'rejected');
+  const decidedTotal = lastDecided
+    ? (extensions ?? []).filter(e => e.status === lastDecided.status && e.new_end_date === lastDecided.new_end_date).reduce((sum, e) => sum + (e.extra_amount || 0), 0)
+    : 0;
 
   // Atualiza sozinho quando a outra parte responde
   useEffect(() => {
+    if (!idsKey) return;
     const channel = supabase
       .channel(`booking-extensions-${order.id}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'booking_extensions', filter: `booking_id=eq.${order.id}` }, () => {
-        queryClient.invalidateQueries({ queryKey: ['booking-extensions', order.id] });
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'booking_extensions', filter: `booking_id=in.(${idsKey})` }, () => {
+        queryClient.invalidateQueries({ queryKey: ['booking-extensions', idsKey] });
         queryClient.invalidateQueries({ queryKey: ['bookings'] });
       })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [order.id, queryClient]);
+  }, [idsKey, order.id, queryClient]);
 
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ['deliveries'] });
-    queryClient.invalidateQueries({ queryKey: ['booking-extensions', order.id] });
+    queryClient.invalidateQueries({ queryKey: ['booking-extensions', idsKey] });
     queryClient.invalidateQueries({ queryKey: ['booking-extensions-pending'] });
     queryClient.invalidateQueries({ queryKey: ['bookings'] });
   };
@@ -96,13 +127,13 @@ export function OrderReturnPanel({ order }: { order: any }) {
     }
   };
 
-  const canExtend = ['approved', 'active'].includes(order.status) && !returnStarted && !pendingExt;
-  const canReturn = order.status === 'active' && !returnStarted;
-  const relevant = ['approved', 'active', 'completed'].includes(order.status) || returnStarted || (extensions?.length ?? 0) > 0;
+  const canExtend = items.length > 0 && items.every(o => ['approved', 'active'].includes(o.status)) && !returnStarted && !pendingExt;
+  const canReturn = items.length > 0 && items.every(o => o.status === 'active') && !returnStarted;
+  const relevant = items.length > 0 || returnStarted || (extensions?.length ?? 0) > 0;
   if (!relevant) return null;
 
   const extraDays = Math.max(0, differenceInDays(parseISO(newEnd), parseISO(order.end_date)));
-  const extraAmount = (order.equipment?.daily_rate || 0) * extraDays * (order.quantity || 1);
+  const extraAmount = items.reduce((sum, o) => sum + (o.equipment?.daily_rate || 0) * extraDays * (o.quantity || 1), 0);
 
   // ── Situação da devolução, em texto ──
   const returnStatusText = (() => {
@@ -129,9 +160,9 @@ export function OrderReturnPanel({ order }: { order: any }) {
   // ── Ações da locadora na devolução ──
   const advanceReturn = (next: string, success: string) =>
     run(async () => {
-      const res = await supabase.from('deliveries').update({ reverse_logistics_status: next }).eq('id', delivery.id);
+      const res = await supabase.from('deliveries').update({ reverse_logistics_status: next }).in('booking_id', ids);
       if (res.error || next !== 'completed') return res;
-      return supabase.from('bookings').update({ status: 'completed' }).eq('id', order.id);
+      return supabase.from('bookings').update({ status: 'completed' }).in('id', ids);
     }, success);
 
   const providerReturnActions = () => {
@@ -177,21 +208,21 @@ export function OrderReturnPanel({ order }: { order: any }) {
         <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4 space-y-3">
           <p className="text-sm text-amber-200">
             {isRenter ? 'Você pediu prorrogação' : 'O cliente pediu prorrogação'} até{' '}
-            <strong>{ddmm(pendingExt.new_end_date)}</strong> · +{pendingExt.extra_days} {pendingExt.extra_days === 1 ? 'diária' : 'diárias'} · <strong>{brl(pendingExt.extra_amount)}</strong>
+            <strong>{ddmm(pendingExt.new_end_date)}</strong> · +{pendingExt.extra_days} {pendingExt.extra_days === 1 ? 'diária' : 'diárias'} · <strong>{brl(pendingTotal)}</strong>
           </p>
           {isRenter ? (
             <div className="flex items-center justify-between gap-3">
               <p className="text-xs text-zinc-500">Aguardando a resposta da locadora.</p>
-              <Button disabled={busy} variant="ghost" size="sm" onClick={() => run(() => supabase.rpc('cancel_booking_extension', { p_extension_id: pendingExt.id }), 'Pedido de prorrogação cancelado.')} className="h-10 text-zinc-400 text-[11px] font-bold">
+              <Button disabled={busy} variant="ghost" size="sm" onClick={() => run(() => runAll(pendingExts.map(e => () => supabase.rpc('cancel_booking_extension', { p_extension_id: e.id }))), 'Pedido de prorrogação cancelado.')} className="h-10 text-zinc-400 text-[11px] font-bold">
                 Cancelar pedido
               </Button>
             </div>
           ) : (
             <div className="flex gap-2 justify-end">
-              <Button disabled={busy} variant="ghost" onClick={() => run(() => supabase.rpc('decide_booking_extension', { p_extension_id: pendingExt.id, p_approve: false }), 'Prorrogação recusada.')} className="h-11 text-destructive font-semibold text-[11px] ">
+              <Button disabled={busy} variant="ghost" onClick={() => run(() => runAll(pendingExts.map(e => () => supabase.rpc('decide_booking_extension', { p_extension_id: e.id, p_approve: false }))), 'Prorrogação recusada.')} className="h-11 text-destructive font-semibold text-[11px] ">
                 Recusar
               </Button>
-              <Button disabled={busy} onClick={() => run(() => supabase.rpc('decide_booking_extension', { p_extension_id: pendingExt.id, p_approve: true }), 'Prorrogação aprovada.')} className="h-11 bg-emerald-600 hover:bg-emerald-500 font-semibold text-[11px] rounded-xl px-6">
+              <Button disabled={busy} onClick={() => run(() => runAll(pendingExts.map(e => () => supabase.rpc('decide_booking_extension', { p_extension_id: e.id, p_approve: true }))), 'Prorrogação aprovada.')} className="h-11 bg-emerald-600 hover:bg-emerald-500 font-semibold text-[11px] rounded-xl px-6">
                 Aprovar
               </Button>
             </div>
@@ -202,7 +233,7 @@ export function OrderReturnPanel({ order }: { order: any }) {
       {!pendingExt && lastDecided && (
         <p className="text-xs text-zinc-500">
           {lastDecided.status === 'approved'
-            ? `Prorrogação até ${ddmm(lastDecided.new_end_date)} aprovada (+${brl(lastDecided.extra_amount)}).`
+            ? `Prorrogação até ${ddmm(lastDecided.new_end_date)} aprovada (+${brl(decidedTotal)}).`
             : `A prorrogação até ${ddmm(lastDecided.new_end_date)} foi recusada.`}
         </p>
       )}
@@ -212,7 +243,7 @@ export function OrderReturnPanel({ order }: { order: any }) {
         <div className="rounded-2xl border border-indigo-500/20 bg-indigo-500/5 p-4 space-y-3">
           <p className="text-sm text-indigo-100">{returnStatusText}</p>
           {isRenter && reverse === 'requested' && (
-            <Button disabled={busy} variant="ghost" size="sm" onClick={() => run(() => supabase.rpc('cancel_booking_return', { p_booking_id: order.id }), 'Devolução cancelada.')} className="h-10 text-zinc-400 text-[11px] font-bold">
+            <Button disabled={busy} variant="ghost" size="sm" onClick={() => run(() => runAll(ids.map(id => () => supabase.rpc('cancel_booking_return', { p_booking_id: id }))), 'Devolução cancelada.')} className="h-10 text-zinc-400 text-[11px] font-bold">
               Cancelar devolução
             </Button>
           )}
@@ -225,7 +256,7 @@ export function OrderReturnPanel({ order }: { order: any }) {
         <div className="flex flex-col sm:flex-row gap-2">
           {canReturn && (
             <Button onClick={() => setMode('return')} className="h-12 rounded-xl font-semibold text-[11px] gap-2">
-              <RotateCcw className="h-4 w-4" /> Devolver equipamento
+              <RotateCcw className="h-4 w-4" /> {items.length > 1 ? 'Devolver o pedido' : 'Devolver equipamento'}
             </Button>
           )}
           {canExtend && (
@@ -271,7 +302,7 @@ export function OrderReturnPanel({ order }: { order: any }) {
             <Button variant="ghost" onClick={() => setMode('idle')} className="h-11 text-zinc-400 text-[11px] font-bold">Voltar</Button>
             <Button
               disabled={busy || (method === 'pickup' && !address.trim())}
-              onClick={() => run(() => supabase.rpc('request_booking_return', { p_booking_id: order.id, p_method: method, p_address: method === 'pickup' ? address.trim() : null }), 'Devolução solicitada. A locadora foi avisada.')}
+              onClick={() => run(() => runAll(ids.map(id => () => supabase.rpc('request_booking_return', { p_booking_id: id, p_method: method, p_address: method === 'pickup' ? address.trim() : null }))), 'Devolução de todo o pedido solicitada. A locadora foi avisada.')}
               className="h-11 rounded-xl font-semibold text-[11px] px-6"
             >
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Confirmar devolução'}
@@ -303,7 +334,7 @@ export function OrderReturnPanel({ order }: { order: any }) {
             <Button variant="ghost" onClick={() => setMode('idle')} className="h-11 text-zinc-400 text-[11px] font-bold">Voltar</Button>
             <Button
               disabled={busy || extraDays <= 0}
-              onClick={() => run(() => supabase.rpc('request_booking_extension', { p_booking_id: order.id, p_new_end_date: newEnd }), 'Pedido de prorrogação enviado à locadora.')}
+              onClick={() => run(() => runAll(ids.map(id => () => supabase.rpc('request_booking_extension', { p_booking_id: id, p_new_end_date: newEnd }))), 'Pedido de prorrogação enviado à locadora.')}
               className="h-11 rounded-xl font-semibold text-[11px] px-6"
             >
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Pedir prorrogação'}

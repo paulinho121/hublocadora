@@ -74,6 +74,7 @@ import { InventoryStatusReport } from '@/components/dashboard/InventoryStatusRep
 import { InternalTransfersSection } from '@/components/dashboard/InternalTransfersSection';
 import { PendingActions, buildPendingActions } from '@/components/dashboard/PendingActions';
 import { OrderChat } from '@/components/dashboard/OrderChat';
+import { OrderFulfillmentPanel, trackingItem } from '@/components/dashboard/OrderFulfillmentPanel';
 import { clearNewOrder } from '@/lib/orderAlerts';
 import { AddItemsModal } from '@/components/dashboard/AddItemsModal';
 import { KeyRound, MessageCircle, FileText as FileTextIcon } from 'lucide-react';
@@ -1176,22 +1177,6 @@ export default function Dashboard() {
                    </div>
                  );
                }
-               // Cliente: o equipamento chegou → confirma o recebimento e o pedido fica "em andamento"
-               if (o._direction === 'sent' && d?.status === 'delivered') {
-                 return (
-                   <div className="flex flex-wrap items-center justify-end gap-3">
-                     <p className="flex-1 min-w-[180px] text-sm text-zinc-300">O equipamento foi entregue. Confira e confirme o recebimento.</p>
-                     <Button
-                       size="sm"
-                       disabled={updatingId === d.id}
-                       onClick={() => handleConfirmReceipt(o, d)}
-                       className="h-11 bg-emerald-600 hover:bg-emerald-500 font-semibold text-[11px] rounded-xl px-6"
-                     >
-                       {updatingId === d.id ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Recebi — confirmar e aceitar'}
-                     </Button>
-                   </div>
-                 );
-               }
                if (o._direction === 'received' && o.status === 'pending') {
                  return (
                    <div className="flex justify-end gap-3">
@@ -1205,13 +1190,30 @@ export default function Dashboard() {
                return null;
              };
 
-             // ── Pedido com vários itens: resumo + lista de itens ──
-             if (openGroup && openGroup.length > 0) {
-               const lead = groupLead(openGroup);
+             // ── Pedido aberto: uma tela só, com todos os itens andando juntos ──
+             // (abrir um item leva ao pedido dele)
+             const viewGroup: any[] | null = openOrderId
+               ? (openGroup && openGroup.length > 0 ? openGroup : order ? groupItemsOf(order) : null)
+               : null;
+             if (openOrderId && !viewGroup) {
+               return (
+                 <div className="text-center py-20 space-y-4">
+                   <p className="text-zinc-500 font-bold">Pedido não encontrado.</p>
+                   <Button variant="outline" onClick={closeOrder} className="rounded-xl">Voltar aos pedidos</Button>
+                 </div>
+               );
+             }
+             if (viewGroup && viewGroup.length > 0) {
+               const lead = groupLead(viewGroup);
+               const groupKey = lead.project_id || lead.id;
                const label = projectLabel(lead);
-               const total = openGroup.reduce((sum, o) => sum + orderAmount(o), 0);
-               const pendingCount = lead._direction === 'received' ? openGroup.filter(o => o.status === 'pending').length : 0;
-               const busy = bulkUpdatingKey === openOrderId;
+               const total = viewGroup.reduce((sum, o) => sum + orderAmount(o), 0);
+               const pendingCount = lead._direction === 'received' ? viewGroup.filter(o => o.status === 'pending').length : 0;
+               const busy = bulkUpdatingKey === groupKey;
+               const role = lead._direction === 'sent' ? 'renter' : 'provider';
+               const editable = lead._direction === 'sent' && isOrderEditable(viewGroup);
+               // Um andamento por locadora (um pedido pode ter itens de mais de uma)
+               const byCompany = [...viewGroup.reduce((m: Map<string, any[]>, o: any) => m.set(o.company_id, [...(m.get(o.company_id) || []), o]), new Map<string, any[]>()).values()];
                return (
                  <div className="animate-in fade-in slide-in-from-bottom-4 duration-500 space-y-6">
                    <button onClick={closeOrder} className="flex items-center gap-2 h-11 -ml-2 px-2 rounded-xl text-zinc-400 hover:text-white transition-colors">
@@ -1224,18 +1226,18 @@ export default function Dashboard() {
                        <div className="space-y-1.5">
                          <div className="flex flex-wrap items-center gap-3">{directionBadge(lead)}{statusBadge(lead)}</div>
                          <h2 className="text-xl md:text-3xl font-black tracking-tighter uppercase leading-tight">
-                           {label || `Pedido com ${openGroup.length} equipamentos`}
+                           {label || (viewGroup.length > 1 ? `Pedido com ${viewGroup.length} equipamentos` : lead.equipment?.name)}
                          </h2>
                          <p className="text-sm text-zinc-400 font-medium">
                            {lead._direction === 'received' ? 'Cliente: ' : 'Locadora: '}
-                           <span className="text-zinc-200 font-bold">{[...new Set(openGroup.map(counterpart))].join(', ')}</span>
+                           <span className="text-zinc-200 font-bold">{[...new Set(viewGroup.map(counterpart))].join(', ')}</span>
                          </p>
                        </div>
 
                        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                          {[
                            { label: lead.shoot_start_date ? 'Gravação' : 'Período', value: shootLabel(lead) },
-                           { label: 'Itens', value: `${openGroup.length} equip. · ${unitsOf(openGroup)} un.` },
+                           { label: 'Itens', value: `${viewGroup.length} equip. · ${unitsOf(viewGroup)} un.` },
                            { label: 'Valor total', value: formatCurrency(total) },
                            { label: 'Entrega', value: lead.delivery_method === 'delivery' ? 'Receber no local' : 'Retirada' },
                          ].map(info => (
@@ -1256,12 +1258,12 @@ export default function Dashboard() {
                        {pendingCount > 0 && (
                          <div className="pt-5 border-t border-zinc-800 flex flex-wrap items-center justify-end gap-3">
                            <p className="flex-1 min-w-[180px] text-sm text-zinc-300">
-                             {pendingCount === openGroup.length ? 'Aprove o pedido inteiro ou cada item abaixo.' : `${pendingCount} ${pendingCount === 1 ? 'item aguarda' : 'itens aguardam'} sua aprovação.`}
+                             {pendingCount === viewGroup.length ? 'Aprove o pedido inteiro ou cada item abaixo.' : `${pendingCount} ${pendingCount === 1 ? 'item aguarda' : 'itens aguardam'} sua aprovação.`}
                            </p>
-                           <Button variant="ghost" size="sm" disabled={busy} onClick={() => handleRejectAll(openOrderId!, openGroup)} className="h-11 text-destructive font-semibold text-xs hover:bg-destructive/5">
+                           <Button variant="ghost" size="sm" disabled={busy} onClick={() => handleRejectAll(groupKey, viewGroup)} className="h-11 text-destructive font-semibold text-xs hover:bg-destructive/5">
                              Recusar tudo
                            </Button>
-                           <Button size="sm" disabled={busy} onClick={() => handleApproveAll(openOrderId!, openGroup)} className="h-11 bg-emerald-600 hover:bg-emerald-500 font-semibold text-xs rounded-xl px-6">
+                           <Button size="sm" disabled={busy} onClick={() => handleApproveAll(groupKey, viewGroup)} className="h-11 bg-emerald-600 hover:bg-emerald-500 font-semibold text-xs rounded-xl px-6">
                              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : `Aprovar tudo (${pendingCount})`}
                            </Button>
                          </div>
@@ -1269,166 +1271,77 @@ export default function Dashboard() {
                      </div>
                    </Card>
 
-                   {deliveryCodeCards(openGroup)}
+                   {deliveryCodeCards(viewGroup)}
 
-                   <OrderContracts bookings={openGroup} role={lead._direction === 'sent' ? 'renter' : 'provider'} />
+                   <OrderContracts bookings={viewGroup} role={role} />
+
+                   {/* Andamento único (separação → entrega → recebimento), mapa e devolução por locadora */}
+                   {byCompany.map((items: any[]) => {
+                     const tracked = trackingItem(items);
+                     return (
+                       <div key={items[0].company_id} className="space-y-6">
+                         <OrderFulfillmentPanel items={items} role={role} companyLabel={byCompany.length > 1 ? counterpart(items[0]) : undefined} />
+                         {tracked && (
+                           <OrderLiveLocation
+                             bookingId={tracked.id}
+                             title={role === 'renter' ? 'Seu pedido está a caminho' : 'Pedido a caminho do cliente'}
+                           />
+                         )}
+                         <OrderReturnPanel orders={items} />
+                       </div>
+                     );
+                   })}
 
                    <div className="space-y-3">
                      <div className="flex items-center justify-between gap-3">
                        <h3 className="text-lg font-black uppercase tracking-tighter flex items-center gap-2"><Package className="h-4 w-4 text-primary" /> Equipamentos</h3>
-                       {lead._direction === 'sent' && lead.project_id && isOrderEditable(openGroup) && (
+                       {editable && lead.project_id && (
                          <Button size="sm" variant="outline" onClick={() => setAddingToOrder(lead)} className="h-10 rounded-xl text-xs font-semibold gap-1.5 border-zinc-800">
                            <Plus className="h-3.5 w-3.5" /> Acrescentar
                          </Button>
                        )}
                      </div>
-                     <p className="text-sm text-zinc-500 -mt-1">
-                       {lead._direction === 'sent' && isOrderEditable(openGroup)
-                         ? 'Até a separação você pode acrescentar ou remover itens. Toque em um item para ver a entrega.'
-                         : 'Toque em um item para ver a entrega, a localização e a devolução.'}
-                     </p>
-                     {openGroup.map((o: any) => {
-                       const itemActions = approvalActions(o) || renterItemControls(o, openGroup);
-                       return (
-                         <Card key={o.id} className="bg-zinc-900/30 border-zinc-900 rounded-2xl overflow-hidden hover:border-zinc-700 transition-colors">
-                           <button onClick={() => openOrder(o.id)} className="w-full text-left p-4 md:p-5 flex items-center gap-4">
-                             <div className="h-12 w-12 rounded-2xl bg-zinc-900 border border-zinc-800 overflow-hidden shrink-0 flex items-center justify-center">
-                               {o.equipment?.images?.[0]
-                                 ? <img src={o.equipment.images[0]} alt="" className="h-full w-full object-cover" />
-                                 : <Package className="h-5 w-5 text-zinc-500" />}
+                     {editable && <p className="text-sm text-zinc-500 -mt-1">Até a separação você pode acrescentar ou remover itens.</p>}
+                     <Card className="bg-zinc-900/30 border-zinc-900 rounded-2xl overflow-hidden divide-y divide-zinc-800/70">
+                       {viewGroup.map((o: any) => {
+                         const itemActions = approvalActions(o) || renterItemControls(o, viewGroup);
+                         return (
+                           <div key={o.id}>
+                             <div className="p-4 md:p-5 flex items-center gap-4">
+                               <div className="h-12 w-12 rounded-2xl bg-zinc-900 border border-zinc-800 overflow-hidden shrink-0 flex items-center justify-center">
+                                 {o.equipment?.images?.[0]
+                                   ? <img src={o.equipment.images[0]} alt="" className="h-full w-full object-cover" />
+                                   : <Package className="h-5 w-5 text-zinc-500" />}
+                               </div>
+                               <div className="min-w-0 flex-1">
+                                 <p className="font-black text-zinc-100 tracking-tight uppercase truncate">{o.equipment?.name}</p>
+                                 <p className="text-xs text-zinc-500 truncate">
+                                   {o.quantity || 1} un. · {formatCurrency(orderAmount(o))}
+                                   {byCompany.length > 1 && lead._direction === 'sent' ? ` · ${counterpart(o)}` : ''}
+                                 </p>
+                               </div>
+                               {/* Item fora do fluxo (aguardando, recusado ou cancelado) mostra o próprio status */}
+                               {!['approved', 'active', 'completed'].includes(o.status) && <div className="shrink-0">{statusBadge(o)}</div>}
+                               {o._direction === 'received' && ['pending', 'approved'].includes(o.status) && (
+                                 <Button variant="ghost" size="sm" onClick={() => setEditingBooking(o)} aria-label={`Editar ${o.equipment?.name || 'item'}`} className="h-9 w-9 p-0 rounded-lg text-zinc-400 hover:text-white shrink-0">
+                                   <Pencil className="h-3.5 w-3.5" />
+                                 </Button>
+                               )}
+                               {isAdmin && (
+                                 <Button variant="ghost" size="sm" disabled={deletingBookingId === o.id} onClick={() => setDeletingBookingId(o.id)} aria-label={`Excluir ${o.equipment?.name || 'item'}`} className="h-9 w-9 p-0 rounded-lg text-zinc-400 hover:text-red-500 shrink-0">
+                                   {deletingBookingId === o.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                                 </Button>
+                               )}
                              </div>
-                             <div className="min-w-0 flex-1 space-y-1">
-                               <p className="font-black text-zinc-100 tracking-tight uppercase truncate">{o.equipment?.name}</p>
-                               <p className="text-xs text-zinc-500 truncate">{o.quantity || 1} un. · {formatCurrency(orderAmount(o))}</p>
-                               <OrderProgress compact bookingStatus={o.status} deliveryStatus={getDelivery(o)?.status} />
-                             </div>
-                             <div className="shrink-0">{statusBadge(o)}</div>
-                             <ChevronRight className="h-5 w-5 text-zinc-400 shrink-0 hidden sm:block" />
-                           </button>
-                           {itemActions && <div className="px-4 md:px-5 py-3 bg-zinc-900/50 border-t border-zinc-800">{itemActions}</div>}
-                         </Card>
-                       );
-                     })}
-                   </div>
-
-                   {/* Conversa com a locadora (ou com o cliente) durante o pedido */}
-                   {orderChats(openGroup)}
-                 </div>
-               );
-             }
-
-             // ── Detalhe do pedido (com a logística dentro) ──
-             if (openOrderId) {
-               if (!order) {
-                 return (
-                   <div className="text-center py-20 space-y-4">
-                     <p className="text-zinc-500 font-bold">Pedido não encontrado.</p>
-                     <Button variant="outline" onClick={closeOrder} className="rounded-xl">Voltar aos pedidos</Button>
-                   </div>
-                 );
-               }
-               const actions = approvalActions(order);
-               const parentKey = order.project_id && (groupMap.get(order.project_id)?.length || 0) > 1 ? order.project_id : null;
-               return (
-                 <div className="animate-in fade-in slide-in-from-bottom-4 duration-500 space-y-6">
-                   <button onClick={() => parentKey ? openOrder(parentKey) : closeOrder()} className="flex items-center gap-2 h-11 -ml-2 px-2 rounded-xl text-zinc-400 hover:text-white transition-colors">
-                     <ArrowLeft className="h-5 w-5" />
-                     <span className="text-sm font-bold uppercase tracking-tighter">{parentKey ? 'Pedido completo' : 'Pedidos'}</span>
-                   </button>
-
-                   <Card className="bg-zinc-900/30 border-zinc-900 rounded-2xl overflow-hidden">
-                     <div className="p-5 md:p-8 space-y-6">
-                       <div className="flex gap-4 items-start">
-                         <div className="h-16 w-16 md:h-20 md:w-20 rounded-2xl bg-zinc-900 border border-zinc-800 overflow-hidden shrink-0 flex items-center justify-center">
-                           {order.equipment?.images?.[0]
-                             ? <img src={order.equipment.images[0]} alt="" className="h-full w-full object-cover" />
-                             : <Package className="h-6 w-6 text-zinc-500" />}
-                         </div>
-                         <div className="min-w-0 flex-1 space-y-1.5">
-                           <div className="flex flex-wrap items-center gap-3">{directionBadge(order)}{statusBadge(order)}</div>
-                           <h2 className="text-xl md:text-3xl font-black tracking-tighter uppercase leading-tight">{order.equipment?.name}</h2>
-                           <p className="text-sm text-zinc-400 font-medium">
-                             {order._direction === 'received' ? 'Cliente: ' : 'Locadora: '}
-                             <span className="text-zinc-200 font-bold">{counterpart(order)}</span>
-                           </p>
-                         </div>
-                       </div>
-
-                       <OrderProgress bookingStatus={order.status} deliveryStatus={getDelivery(order)?.status} />
-
-                       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                         {[
-                           { label: order.shoot_start_date ? 'Gravação' : 'Período', value: shootLabel(order) },
-                           { label: 'Quantidade', value: `${order.quantity || 1} un.` },
-                           { label: 'Valor', value: formatCurrency(orderAmount(order)) },
-                           { label: 'Entrega', value: order.delivery_method === 'delivery' ? 'Receber no local' : 'Retirada' },
-                         ].map(info => (
-                           <div key={info.label} className="bg-zinc-950/60 border border-zinc-800/60 rounded-2xl p-4 min-w-0">
-                             <p className="text-[11px] font-semibold text-zinc-500 mb-1">{info.label}</p>
-                             <p className="text-sm font-black text-zinc-100 truncate">{info.value}</p>
+                             {itemActions && <div className="px-4 md:px-5 py-3 bg-zinc-900/50 border-t border-zinc-800">{itemActions}</div>}
                            </div>
-                         ))}
-                       </div>
-
-                       <p className="text-sm text-zinc-400 flex gap-2"><CalendarDays className="h-4 w-4 text-primary shrink-0 mt-0.5" /> {pickupReturn(order)}</p>
-                       {osLine(order)}
-
-                       {order.delivery_method === 'delivery' && order.delivery_address && (
-                         <p className="text-sm text-zinc-400 flex gap-2"><MapPin className="h-4 w-4 text-primary shrink-0 mt-0.5" /> {order.delivery_address}</p>
-                       )}
-
-                       {actions && <div className="pt-5 border-t border-zinc-800">{actions}</div>}
-
-                       {/* Cliente: mexer no pedido até a separação */}
-                       {!actions && order._direction === 'sent' && isOrderEditable(groupItemsOf(order)) && (
-                         <div className="pt-5 border-t border-zinc-800 flex flex-wrap items-center justify-end gap-2">
-                           {order.project_id && !parentKey && (
-                             <Button size="sm" variant="outline" onClick={() => setAddingToOrder(order)} className="h-10 rounded-xl text-xs font-semibold gap-1.5 border-zinc-800">
-                               <Plus className="h-3.5 w-3.5" /> Acrescentar equipamentos
-                             </Button>
-                           )}
-                           {renterItemControls(order, groupItemsOf(order))}
-                         </div>
-                       )}
-
-                       {(order._direction === 'received' || isAdmin) && (
-                         <div className="flex gap-2 justify-end">
-                           {order._direction === 'received' && (
-                             <Button variant="ghost" size="sm" onClick={() => setEditingBooking(order)} className="h-10 rounded-xl text-zinc-400 hover:text-white gap-2 text-[11px] font-bold">
-                               <Pencil className="h-3.5 w-3.5" /> Editar
-                             </Button>
-                           )}
-                           {isAdmin && (
-                             <Button variant="ghost" size="sm" disabled={deletingBookingId === order.id} onClick={() => setDeletingBookingId(order.id)} className="h-10 rounded-xl text-zinc-400 hover:text-red-500 gap-2 text-[11px] font-bold">
-                               {deletingBookingId === order.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />} Excluir
-                             </Button>
-                           )}
-                         </div>
-                       )}
-                     </div>
-                   </Card>
-
-                   {deliveryCodeCards(groupItemsOf(order))}
-
-                   {/* Contrato do pedido: o equipamento só sai com as duas assinaturas */}
-                   <OrderContracts bookings={[order]} role={order._direction === 'sent' ? 'renter' : 'provider'} />
-
-                   {/* Localização ao vivo: visível para a locadora e para o cliente */}
-                   <OrderLiveLocation
-                     bookingId={order.id}
-                     title={order._direction === 'sent' ? 'Seu pedido está a caminho' : 'Equipamento a caminho do cliente'}
-                   />
-
-                   <div className="space-y-3">
-                     <h3 className="text-lg font-black uppercase tracking-tighter flex items-center gap-2"><Truck className="h-4 w-4 text-primary" /> Entrega</h3>
-                     <LogisticsTab tenantId={tenantId || ''} bookingId={order.id} viewerRole={order._direction === 'sent' ? 'renter' : 'provider'} />
+                         );
+                       })}
+                     </Card>
                    </div>
 
-                   {/* Logística reversa: devolução e prorrogação */}
-                   <OrderReturnPanel order={order} />
-
                    {/* Conversa com a locadora (ou com o cliente) durante o pedido */}
-                   {orderChats([order])}
+                   {orderChats(viewGroup)}
                  </div>
                );
              }
