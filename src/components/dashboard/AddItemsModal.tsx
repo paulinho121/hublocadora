@@ -185,7 +185,7 @@ export function AddItemsModal({ lead, existingEquipmentIds, onClose }: AddItemsM
           <Button onClick={save} disabled={chosen.length === 0 || saving} className="w-full h-12 rounded-xl font-semibold">
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Acrescentar ao pedido'}
           </Button>
-          <p className="text-[11px] text-zinc-500 text-center">Os itens novos ficam aguardando a aprovação da locadora.</p>
+          <p className="text-[11px] text-zinc-500 text-center">Os itens novos ficam aguardando a aprovação da locadora. Depois da separação, o contrato é refeito para as duas partes assinarem.</p>
         </div>
       </div>
     </div>

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { friendlyError } from '@/lib/errors';
 import { toast } from 'sonner';
 import { useSearchParams } from 'react-router-dom';
@@ -101,7 +101,7 @@ const ORDER_STATUS: Record<string, { label: string; className: string }> = {
 
 export default function Dashboard() {
   const { user } = useAuth();
-  const { company, branch, isLoading: isLoadingTenant, tenantId, isBranchManager, branchId, isAdmin } = useTenant();
+  const { company, branch, isLoading: isLoadingTenant, tenantId, isBranchManager, branchId, isAdmin, refreshTenant } = useTenant();
   const [searchParams, setSearchParams] = useSearchParams();
 
   // Tab is driven by URL ?tab= param — enables mobile BottomNav to switch tabs
@@ -207,6 +207,8 @@ export default function Dashboard() {
   const [bulkUpdatingKey, setBulkUpdatingKey] = useState<string | null>(null);
   // Cliente acrescentando itens a um pedido já enviado
   const [addingToOrder, setAddingToOrder] = useState<any | null>(null);
+  // Cliente pediu "Solicitar alteração" neste pedido (libera acrescentar/remover depois da separação)
+  const [changeOrderKey, setChangeOrderKey] = useState<string | null>(null);
 
   // Booking edit/delete state
   const [editingBooking, setEditingBooking] = useState<any | null>(null);
@@ -220,6 +222,21 @@ export default function Dashboard() {
     selectedSubrentalType: 'branch' | 'external' | null;
     subrentalOptions: Array<{ id: string; name: string; city?: string; state?: string; type: 'branch' | 'external' }>;
   } | null>(null);
+
+  // Cadastro em análise: confere sozinho a cada 8 s e avisa quando for aprovado
+  const lastCompanyStatus = useRef(company?.status);
+  useEffect(() => {
+    if (company?.status !== 'pending') return;
+    const timer = setInterval(() => { refreshTenant(); }, 8000);
+    return () => clearInterval(timer);
+  }, [company?.status]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const was = lastCompanyStatus.current;
+    if (was === 'pending' && (company?.status === 'approved' || company?.status === 'active')) {
+      toast.success('Cadastro aprovado! Sua locadora está liberada.', { duration: 6000 });
+    }
+    lastCompanyStatus.current = company?.status;
+  }, [company?.status]);
 
   // Abriu a lista de pedidos: o destaque de "pedido enviado" some
   useEffect(() => {
@@ -1054,6 +1071,10 @@ export default function Dashboard() {
              // Dá para acrescentar/remover itens enquanto nada foi separado nem saiu
              const isOrderEditable = (items: any[]) => liveItems(items).every(i =>
                ['pending', 'approved'].includes(i.status) && ['pending', 'picking'].includes(getDelivery(i)?.status || 'pending'));
+             // Depois da separação, alterações seguem até a devolução começar (o contrato é refeito)
+             const orderAcceptsChanges = (items: any[]) => liveItems(items).every(i =>
+               i.status !== 'completed' && ['not_started', 'cancelled'].includes(getDelivery(i)?.reverse_logistics_status || 'not_started'));
+             const isChanging = (items: any[]) => !!items[0] && changeOrderKey === (items[0].project_id || items[0].id) && orderAcceptsChanges(items);
              const threadKey = (i: any) => `${i.project_id || i.id}:${i.company_id}`;
              const hasUnread = (items: any[]) => items.some(i => unreadThreads?.has(threadKey(i)));
 
@@ -1063,7 +1084,7 @@ export default function Dashboard() {
                  title: `Remover ${o.equipment?.name || 'este item'}?`,
                  description: pending
                    ? 'O item sai do pedido na hora.'
-                   : 'O item já foi aprovado: a locadora precisa aceitar a remoção.',
+                   : 'O item já foi aprovado: a locadora precisa aceitar a remoção. Se o contrato já existir, ele é refeito para as duas partes assinarem de novo.',
                  confirmLabel: pending ? 'Remover' : 'Pedir remoção',
                  destructive: true,
                });
@@ -1097,7 +1118,10 @@ export default function Dashboard() {
 
              // Cliente: remover item (ou aviso de remoção aguardando a locadora)
              const renterItemControls = (o: any, items: any[]) => {
-               if (o._direction !== 'sent' || !['pending', 'approved'].includes(o.status) || !isOrderEditable(items)) return null;
+               if (o._direction !== 'sent' || !['pending', 'approved'].includes(o.status)) return null;
+               if (!isOrderEditable(items) && !isChanging(items)) return null;
+               // Já está com o cliente: sai pela devolução
+               if (['delivered', 'confirmed'].includes(getDelivery(o)?.status)) return null;
                if (o.removal_requested_at) {
                  return <p className="text-xs font-semibold text-amber-400">Remoção aguardando a locadora</p>;
                }
@@ -1215,7 +1239,14 @@ export default function Dashboard() {
                const pendingCount = lead._direction === 'received' ? viewGroup.filter(o => o.status === 'pending').length : 0;
                const busy = bulkUpdatingKey === groupKey;
                const role = lead._direction === 'sent' ? 'renter' : 'provider';
-               const editable = lead._direction === 'sent' && isOrderEditable(viewGroup);
+               const changing = lead._direction === 'sent' && isChanging(viewGroup);
+               const editable = lead._direction === 'sent' && (isOrderEditable(viewGroup) || changing);
+               // "Solicitar alteração": depois da separação, enquanto o pedido não está em devolução
+               const canRequestChange = lead._direction === 'sent' && !!lead.project_id && !isOrderEditable(viewGroup) && !changing && orderAcceptsChanges(viewGroup);
+               const startChange = () => {
+                 setChangeOrderKey(groupKey);
+                 setTimeout(() => document.getElementById('order-items')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+               };
                // Um andamento por locadora (um pedido pode ter itens de mais de uma)
                const byCompany = [...viewGroup.reduce((m: Map<string, any[]>, o: any) => m.set(o.company_id, [...(m.get(o.company_id) || []), o]), new Map<string, any[]>()).values()];
                return (
@@ -1291,12 +1322,12 @@ export default function Dashboard() {
                              title={role === 'renter' ? 'Seu pedido está a caminho' : 'Pedido a caminho do cliente'}
                            />
                          )}
-                         <OrderReturnPanel orders={items} />
+                         <OrderReturnPanel orders={items} onRequestChange={canRequestChange ? startChange : undefined} />
                        </div>
                      );
                    })}
 
-                   <div className="space-y-3">
+                   <div id="order-items" className="space-y-3 scroll-mt-24">
                      <div className="flex items-center justify-between gap-3">
                        <h3 className="text-lg font-black uppercase tracking-tighter flex items-center gap-2"><Package className="h-4 w-4 text-primary" /> Equipamentos</h3>
                        {editable && lead.project_id && (
@@ -1305,7 +1336,17 @@ export default function Dashboard() {
                          </Button>
                        )}
                      </div>
-                     {editable && <p className="text-sm text-zinc-500 -mt-1">Até a separação você pode acrescentar ou remover itens.</p>}
+                     {changing ? (
+                       <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4 flex flex-col sm:flex-row sm:items-center gap-3">
+                         <p className="flex-1 text-sm text-amber-100">
+                           <strong>Alteração do pedido.</strong> Acrescente ou remova itens. A locadora aprova cada mudança e o contrato é
+                           refeito (ratificação) para as duas partes assinarem de novo.
+                         </p>
+                         <Button size="sm" variant="ghost" onClick={() => setChangeOrderKey(null)} className="h-10 rounded-xl text-xs font-semibold text-zinc-300 shrink-0">
+                           Concluir alteração
+                         </Button>
+                       </div>
+                     ) : editable && <p className="text-sm text-zinc-500 -mt-1">Até a separação você pode acrescentar ou remover itens.</p>}
                      <Card className="bg-zinc-900/30 border-zinc-900 rounded-2xl overflow-hidden divide-y divide-zinc-800/70">
                        {viewGroup.map((o: any) => {
                          const itemActions = approvalActions(o) || renterItemControls(o, viewGroup);

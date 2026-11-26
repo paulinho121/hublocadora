@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { addDays, differenceInDays, format, parseISO } from 'date-fns';
 import { toast } from 'sonner';
-import { CalendarPlus, CheckCircle2, Loader2, MapPin, PackageCheck, RotateCcw, Store, Truck } from 'lucide-react';
+import { CalendarPlus, CheckCircle2, ListPlus, Loader2, MapPin, PackageCheck, RotateCcw, Store, Truck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { supabase } from '@/lib/supabase';
 
@@ -42,7 +42,7 @@ async function runAll(calls: (() => PromiseLike<{ error: any }>)[]) {
   return { error: null };
 }
 
-export function OrderReturnPanel({ orders }: { orders: any[] }) {
+export function OrderReturnPanel({ orders, onRequestChange }: { orders: any[]; /** Cliente: acrescentar/remover itens (o contrato é refeito) */ onRequestChange?: () => void }) {
   const queryClient = useQueryClient();
   // Itens do pedido da locadora que estão com (ou indo para) o cliente
   const items = orders.filter(o => ['approved', 'active', 'completed'].includes(o.status));
@@ -252,7 +252,7 @@ export function OrderReturnPanel({ orders }: { orders: any[] }) {
       )}
 
       {/* ── Cliente: opções ── */}
-      {isRenter && mode === 'idle' && (canReturn || canExtend) && (
+      {isRenter && mode === 'idle' && (canReturn || canExtend || onRequestChange) && (
         <div className="flex flex-col sm:flex-row gap-2">
           {canReturn && (
             <Button onClick={() => setMode('return')} className="h-12 rounded-xl font-semibold text-[11px] gap-2">
@@ -262,6 +262,11 @@ export function OrderReturnPanel({ orders }: { orders: any[] }) {
           {canExtend && (
             <Button variant="outline" onClick={() => setMode('extend')} className="h-12 rounded-xl border-zinc-700 font-semibold text-[11px] gap-2">
               <CalendarPlus className="h-4 w-4" /> Prorrogar locação
+            </Button>
+          )}
+          {onRequestChange && (
+            <Button variant="outline" onClick={onRequestChange} className="h-12 rounded-xl border-zinc-700 font-semibold text-[11px] gap-2">
+              <ListPlus className="h-4 w-4" /> Solicitar alteração
             </Button>
           )}
         </div>

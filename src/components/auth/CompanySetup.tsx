@@ -7,6 +7,7 @@ import { supabase } from '@/lib/supabase';
 import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
+import { useTenant } from '@/contexts/TenantContext';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -184,6 +185,36 @@ export function CompanySetup({ ownerId }: { ownerId: string }) {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSuccess, setIsSuccess] = useState(false);
   const [submittedName, setSubmittedName] = useState('');
+  const [isApproved, setIsApproved] = useState(false);
+  const { refreshTenant } = useTenant();
+
+  // Cadastro enviado: acompanha a análise sozinho (tempo real + conferência a cada 5 s).
+  // Quando o admin aprova, a tela avisa e abre o painel, sem a pessoa clicar em nada.
+  useEffect(() => {
+    if (!isSuccess || isApproved) return;
+    let stopped = false;
+    const isLive = (status?: string) => status === 'approved' || status === 'active';
+    const check = async () => {
+      const { data } = await supabase.from('companies').select('status').eq('owner_id', ownerId).limit(1);
+      if (!stopped && isLive(data?.[0]?.status)) setIsApproved(true);
+    };
+    check();
+    const timer = setInterval(check, 5000);
+    const channel = supabase
+      .channel(`company-approval-${ownerId}`)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'companies', filter: `owner_id=eq.${ownerId}` }, payload => {
+        if (isLive((payload.new as any)?.status)) setIsApproved(true);
+      })
+      .subscribe();
+    return () => { stopped = true; clearInterval(timer); supabase.removeChannel(channel); };
+  }, [isSuccess, isApproved, ownerId]);
+
+  // Aprovado: mostra a mensagem por um instante e abre o painel
+  useEffect(() => {
+    if (!isApproved) return;
+    const t = setTimeout(() => { refreshTenant(); }, 2500);
+    return () => clearTimeout(t);
+  }, [isApproved]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onSubmit = async (values: CompanyFormValues) => {
     setSubmitError(null);
@@ -249,25 +280,40 @@ export function CompanySetup({ ownerId }: { ownerId: string }) {
           </div>
         </div>
 
-        <h2 className="text-3xl font-black tracking-tighter uppercase mb-2">
-          Cadastro Recebido!
+        <h2 className="text-3xl font-black tracking-tighter uppercase mb-2" aria-live="polite">
+          {isApproved ? 'Cadastro aprovado!' : 'Cadastro Recebido!'}
         </h2>
         <p className="text-muted-foreground text-base mb-2">
           Recebemos os dados de <span className="font-bold text-foreground">{submittedName}</span>.
         </p>
         <p className="text-muted-foreground text-sm max-w-sm mx-auto leading-relaxed">
-          Nossa equipe vai analisar as informações e sua locadora será liberada em instantes.
+          {isApproved
+            ? 'Sua locadora está liberada. Abrindo o seu painel…'
+            : 'Nossa equipe vai analisar as informações e sua locadora será liberada em instantes.'}
         </p>
 
-        <div className="mt-8 p-5 bg-amber-500/5 border border-amber-500/20 rounded-2xl flex items-center gap-4 text-left">
-          <div className="h-10 w-10 rounded-xl bg-amber-500/10 flex items-center justify-center shrink-0">
-            <Clock className="h-5 w-5 text-amber-500" />
+        {isApproved ? (
+          <div className="mt-8 p-5 bg-emerald-500/5 border border-emerald-500/20 rounded-2xl flex items-center gap-4 text-left" role="status">
+            <div className="h-10 w-10 rounded-xl bg-emerald-500/10 flex items-center justify-center shrink-0">
+              <CheckCircle2 className="h-5 w-5 text-emerald-500" />
+            </div>
+            <div className="flex-1">
+              <p className="text-sm font-black uppercase tracking-wide text-emerald-500">Aprovado</p>
+              <p className="text-xs text-muted-foreground mt-0.5">Você já pode cadastrar equipamentos e receber pedidos.</p>
+            </div>
+            <Loader2 className="h-4 w-4 animate-spin text-emerald-500 shrink-0" />
           </div>
-          <div>
-            <p className="text-sm font-black uppercase tracking-wide text-amber-500">Análise em andamento</p>
-            <p className="text-xs text-muted-foreground mt-0.5">Tempo estimado: menos de 5 minutos.</p>
+        ) : (
+          <div className="mt-8 p-5 bg-amber-500/5 border border-amber-500/20 rounded-2xl flex items-center gap-4 text-left">
+            <div className="h-10 w-10 rounded-xl bg-amber-500/10 flex items-center justify-center shrink-0">
+              <Clock className="h-5 w-5 text-amber-500" />
+            </div>
+            <div>
+              <p className="text-sm font-black uppercase tracking-wide text-amber-500">Análise em andamento</p>
+              <p className="text-xs text-muted-foreground mt-0.5">Tempo estimado: menos de 5 minutos. Esta tela atualiza sozinha.</p>
+            </div>
           </div>
-        </div>
+        )}
       </div>
     );
   }

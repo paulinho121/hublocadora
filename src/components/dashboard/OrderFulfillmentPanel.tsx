@@ -136,7 +136,7 @@ export function OrderFulfillmentPanel({ items, role, companyLabel }: OrderFulfil
         picking: 'Separando. Confira os itens e, se quiser, anote o número de série.',
         ready: delivery
           ? 'Tudo separado. Com o contrato assinado pelas duas partes, é só despachar.'
-          : 'Tudo separado. Com o contrato assinado, o cliente retira com o código.',
+          : 'Pronto para RETIRADA: o cliente escolheu buscar na locadora, então não há envio. Quando ele chegar, digite o código de 4 dígitos que aparece no pedido dele e confirme a retirada.',
         shipped: 'A caminho do cliente. Na entrega, peça o código ao cliente.',
         delivered: 'Entregue. Aguardando o cliente confirmar o recebimento.',
         confirmed: 'Com o cliente.',
@@ -165,7 +165,7 @@ export function OrderFulfillmentPanel({ items, role, companyLabel }: OrderFulfil
           className="w-full h-12 bg-zinc-950 border border-zinc-800 rounded-xl pl-9 pr-3 text-lg font-bold tracking-[0.3em] text-white placeholder:text-sm placeholder:font-normal placeholder:tracking-normal placeholder:text-zinc-500 focus:outline-none focus:border-primary/50"
         />
       </div>
-      <Button disabled={busy || token.length < 4} onClick={confirmWithCode} className="h-12 rounded-xl font-semibold px-6 bg-emerald-600 hover:bg-emerald-500">
+      <Button disabled={busy || token.length < 4} onClick={confirmWithCode} title={token.length < 4 ? 'Digite os 4 dígitos do código do cliente' : undefined} className="h-12 rounded-xl font-semibold px-6 bg-emerald-600 hover:bg-emerald-500">
         {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : delivery ? 'Confirmar entrega' : 'Confirmar retirada'}
       </Button>
     </div>
