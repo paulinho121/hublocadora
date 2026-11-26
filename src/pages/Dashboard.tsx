@@ -73,6 +73,9 @@ import { EditBookingModal } from '@/components/dashboard/EditBookingModal';
 import { InventoryStatusReport } from '@/components/dashboard/InventoryStatusReport';
 import { InternalTransfersSection } from '@/components/dashboard/InternalTransfersSection';
 import { PendingActions, buildPendingActions } from '@/components/dashboard/PendingActions';
+import { OrderChat } from '@/components/dashboard/OrderChat';
+import { AddItemsModal } from '@/components/dashboard/AddItemsModal';
+import { KeyRound, MessageCircle, FileText as FileTextIcon } from 'lucide-react';
 import { OverviewHero } from '@/components/dashboard/OverviewHero';
 import { QuickShortcuts } from '@/components/dashboard/QuickShortcuts';
 import { FileText, History, Settings, LayoutGrid, Clapperboard, ShoppingBag } from 'lucide-react';
@@ -136,6 +139,23 @@ export default function Dashboard() {
     staleTime: 30_000,
   });
 
+  // Conversas de pedido com mensagem não lida (chave "pedido:locadora"). Sem a V48 a
+  // tabela não existe: a consulta falha e a lista só fica sem o selo.
+  const { data: unreadThreads } = useQuery({
+    queryKey: ['order-messages-unread', user?.id],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('order_messages')
+        .select('group_key, company_id')
+        .is('read_at', null)
+        .neq('sender_id', user!.id);
+      if (error) return new Set<string>();
+      return new Set((data || []).map((m: any) => `${m.group_key}:${m.company_id}`));
+    },
+    enabled: !!user,
+    staleTime: 15_000,
+  });
+
   // Pagamentos aprovados confirmados para este tenant
   const { data: approvedPayments } = useQuery({
     queryKey: ['payments-approved', tenantId],
@@ -183,6 +203,8 @@ export default function Dashboard() {
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   // Aprovação/recusa do pedido inteiro (vários itens do mesmo carrinho)
   const [bulkUpdatingKey, setBulkUpdatingKey] = useState<string | null>(null);
+  // Cliente acrescentando itens a um pedido já enviado
+  const [addingToOrder, setAddingToOrder] = useState<any | null>(null);
 
   // Booking edit/delete state
   const [editingBooking, setEditingBooking] = useState<any | null>(null);
@@ -1019,12 +1041,124 @@ export default function Dashboard() {
                  : <p className="text-[11px] font-semibold text-zinc-500 truncate">Contrato: aguardando {c.status === 'awaiting_renter' ? 'o cliente' : 'a locadora'}</p>;
              };
 
+             // ── Pedido: edição até a separação, código por locadora, OS e chat ──
+             const groupItemsOf = (o: any) => groupMap.get(o.project_id || o.id) || [o];
+             const liveItems = (items: any[]) => items.filter(i => !['rejected', 'cancelled'].includes(i.status));
+             // Dá para acrescentar/remover itens enquanto nada foi separado nem saiu
+             const isOrderEditable = (items: any[]) => liveItems(items).every(i =>
+               ['pending', 'approved'].includes(i.status) && ['pending', 'picking'].includes(getDelivery(i)?.status || 'pending'));
+             const threadKey = (i: any) => `${i.project_id || i.id}:${i.company_id}`;
+             const hasUnread = (items: any[]) => items.some(i => unreadThreads?.has(threadKey(i)));
+
+             const handleRemoveItem = async (o: any) => {
+               const pending = o.status === 'pending';
+               const ok = await confirmAction({
+                 title: `Remover ${o.equipment?.name || 'este item'}?`,
+                 description: pending
+                   ? 'O item sai do pedido na hora.'
+                   : 'O item já foi aprovado: a locadora precisa aceitar a remoção.',
+                 confirmLabel: pending ? 'Remover' : 'Pedir remoção',
+                 destructive: true,
+               });
+               if (!ok) return;
+               setUpdatingId(o.id);
+               try {
+                 const { data, error } = await supabase.rpc('request_item_removal', { p_booking_id: o.id });
+                 if (error) throw error;
+                 toast.success(data === 'cancelled' ? 'Item removido do pedido.' : 'Pedido de remoção enviado à locadora.');
+                 queryClient.invalidateQueries({ queryKey: ['bookings'] });
+               } catch (e) {
+                 toast.error(friendlyError(e, 'Não foi possível remover o item.'));
+               } finally {
+                 setUpdatingId(null);
+               }
+             };
+
+             const handleDecideRemoval = async (o: any, approve: boolean) => {
+               setUpdatingId(o.id);
+               try {
+                 const { error } = await supabase.rpc('decide_item_removal', { p_booking_id: o.id, p_approve: approve });
+                 if (error) throw error;
+                 toast.success(approve ? 'Item removido do pedido.' : 'Item mantido no pedido.');
+                 queryClient.invalidateQueries({ queryKey: ['bookings'] });
+               } catch (e) {
+                 toast.error(friendlyError(e, 'Não foi possível responder.'));
+               } finally {
+                 setUpdatingId(null);
+               }
+             };
+
+             // Cliente: remover item (ou aviso de remoção aguardando a locadora)
+             const renterItemControls = (o: any, items: any[]) => {
+               if (o._direction !== 'sent' || !['pending', 'approved'].includes(o.status) || !isOrderEditable(items)) return null;
+               if (o.removal_requested_at) {
+                 return <p className="text-xs font-semibold text-amber-400">Remoção aguardando a locadora</p>;
+               }
+               return (
+                 <Button variant="ghost" size="sm" disabled={updatingId === o.id} onClick={() => handleRemoveItem(o)} className="h-9 px-3 rounded-lg text-xs font-semibold text-zinc-400 hover:text-red-400">
+                   {updatingId === o.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <><Trash2 className="h-3.5 w-3.5 mr-1.5" /> Remover</>}
+                 </Button>
+               );
+             };
+
+             // Número da OS do cliente
+             const osLine = (o: any) => o.client_os_number
+               ? <p className="text-sm text-zinc-400 flex gap-2"><FileTextIcon className="h-4 w-4 text-primary shrink-0 mt-0.5" /> {o._direction === 'sent' ? 'Sua OS' : 'OS do cliente'}: <span className="font-semibold text-zinc-200">{o.client_os_number}</span></p>
+               : null;
+
+             // Cliente: um código de recebimento por locadora (vale para todos os itens dela)
+             const deliveryCodeCards = (items: any[]) => {
+               const byCompany = new Map<string, { name: string; token: string }>();
+               liveItems(items).filter(i => i._direction === 'sent').forEach(i => {
+                 const d = getDelivery(i);
+                 const pickupItem = i.delivery_method !== 'delivery';
+                 const due = d?.delivery_token && ((pickupItem && d.status === 'ready') || d.status === 'shipped');
+                 if (due && !byCompany.has(i.company_id)) byCompany.set(i.company_id, { name: counterpart(i), token: d.delivery_token });
+               });
+               if (byCompany.size === 0) return null;
+               return [...byCompany.entries()].map(([companyId, c]) => (
+                 <div key={companyId} className="rounded-2xl border border-primary/25 bg-primary/5 p-4 flex items-center gap-3">
+                   <KeyRound className="h-5 w-5 text-primary shrink-0" />
+                   <div className="min-w-0">
+                     <p className="text-xs font-semibold text-primary">Código de recebimento{byCompany.size > 1 ? ` · ${c.name}` : ''}</p>
+                     <p className="text-2xl font-bold tracking-[0.3em] text-zinc-100 tabular-nums">{c.token}</p>
+                     <p className="text-xs text-zinc-500">Vale para todos os itens desta locadora. Passe ao motorista ou na retirada.</p>
+                   </div>
+                 </div>
+               ));
+             };
+
+             // Uma conversa por locadora do pedido
+             const orderChats = (items: any[]) => {
+               const seen = new Set<string>();
+               return items.filter(i => {
+                 const k = threadKey(i);
+                 if (seen.has(k)) return false;
+                 seen.add(k);
+                 return true;
+               }).map(i => (
+                 <OrderChat key={threadKey(i)} groupKey={i.project_id || i.id} companyId={i.company_id} counterpartName={counterpart(i)} />
+               ));
+             };
+
              // Ações rápidas de aprovação (locadora) e aceite de sub-locação
              const approvalActions = (o: any) => {
                const d = getDelivery(o);
                const fulfillmentId = getFulfillmentId(o);
                const isFulfiller = fulfillmentId === tenantId;
                const isOwner = o.company_id === tenantId;
+               // Locadora: o cliente pediu para remover um item aprovado
+               if (o._direction === 'received' && o.status === 'approved' && o.removal_requested_at) {
+                 return (
+                   <div className="flex flex-wrap items-center justify-end gap-3">
+                     <p className="flex-1 min-w-[180px] text-sm text-amber-400 font-semibold">O cliente pediu para remover este item.</p>
+                     <Button variant="ghost" size="sm" disabled={updatingId === o.id} onClick={() => handleDecideRemoval(o, false)} className="h-10 font-semibold text-xs text-zinc-300">Manter</Button>
+                     <Button size="sm" disabled={updatingId === o.id} onClick={() => handleDecideRemoval(o, true)} className="h-10 bg-red-600 hover:bg-red-500 text-white font-semibold text-xs rounded-lg px-5">
+                       {updatingId === o.id ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Aceitar remoção'}
+                     </Button>
+                   </div>
+                 );
+               }
                if (d?.subrental_status === 'pending' && isFulfiller && !isOwner) {
                  return (
                    <div className="flex flex-wrap items-center justify-end gap-3">
@@ -1107,6 +1241,7 @@ export default function Dashboard() {
                        </div>
 
                        <p className="text-sm text-zinc-400 flex gap-2"><CalendarDays className="h-4 w-4 text-primary shrink-0 mt-0.5" /> {pickupReturn(lead)}</p>
+                       {osLine(lead)}
 
                        {lead.delivery_method === 'delivery' && lead.delivery_address && (
                          <p className="text-sm text-zinc-400 flex gap-2"><MapPin className="h-4 w-4 text-primary shrink-0 mt-0.5" /> {lead.delivery_address}</p>
@@ -1128,13 +1263,26 @@ export default function Dashboard() {
                      </div>
                    </Card>
 
+                   {deliveryCodeCards(openGroup)}
+
                    <OrderContracts bookings={openGroup} role={lead._direction === 'sent' ? 'renter' : 'provider'} />
 
                    <div className="space-y-3">
-                     <h3 className="text-lg font-black uppercase tracking-tighter flex items-center gap-2"><Package className="h-4 w-4 text-primary" /> Equipamentos</h3>
-                     <p className="text-sm text-zinc-500 -mt-1">Toque em um item para ver a entrega, a localização e a devolução.</p>
+                     <div className="flex items-center justify-between gap-3">
+                       <h3 className="text-lg font-black uppercase tracking-tighter flex items-center gap-2"><Package className="h-4 w-4 text-primary" /> Equipamentos</h3>
+                       {lead._direction === 'sent' && lead.project_id && isOrderEditable(openGroup) && (
+                         <Button size="sm" variant="outline" onClick={() => setAddingToOrder(lead)} className="h-10 rounded-xl text-xs font-semibold gap-1.5 border-zinc-800">
+                           <Plus className="h-3.5 w-3.5" /> Acrescentar
+                         </Button>
+                       )}
+                     </div>
+                     <p className="text-sm text-zinc-500 -mt-1">
+                       {lead._direction === 'sent' && isOrderEditable(openGroup)
+                         ? 'Até a separação você pode acrescentar ou remover itens. Toque em um item para ver a entrega.'
+                         : 'Toque em um item para ver a entrega, a localização e a devolução.'}
+                     </p>
                      {openGroup.map((o: any) => {
-                       const itemActions = approvalActions(o);
+                       const itemActions = approvalActions(o) || renterItemControls(o, openGroup);
                        return (
                          <Card key={o.id} className="bg-zinc-900/30 border-zinc-900 rounded-2xl overflow-hidden hover:border-zinc-700 transition-colors">
                            <button onClick={() => openOrder(o.id)} className="w-full text-left p-4 md:p-5 flex items-center gap-4">
@@ -1156,6 +1304,9 @@ export default function Dashboard() {
                        );
                      })}
                    </div>
+
+                   {/* Conversa com a locadora (ou com o cliente) durante o pedido */}
+                   {orderChats(openGroup)}
                  </div>
                );
              }
@@ -1214,12 +1365,25 @@ export default function Dashboard() {
                        </div>
 
                        <p className="text-sm text-zinc-400 flex gap-2"><CalendarDays className="h-4 w-4 text-primary shrink-0 mt-0.5" /> {pickupReturn(order)}</p>
+                       {osLine(order)}
 
                        {order.delivery_method === 'delivery' && order.delivery_address && (
                          <p className="text-sm text-zinc-400 flex gap-2"><MapPin className="h-4 w-4 text-primary shrink-0 mt-0.5" /> {order.delivery_address}</p>
                        )}
 
                        {actions && <div className="pt-5 border-t border-zinc-800">{actions}</div>}
+
+                       {/* Cliente: mexer no pedido até a separação */}
+                       {!actions && order._direction === 'sent' && isOrderEditable(groupItemsOf(order)) && (
+                         <div className="pt-5 border-t border-zinc-800 flex flex-wrap items-center justify-end gap-2">
+                           {order.project_id && !parentKey && (
+                             <Button size="sm" variant="outline" onClick={() => setAddingToOrder(order)} className="h-10 rounded-xl text-xs font-semibold gap-1.5 border-zinc-800">
+                               <Plus className="h-3.5 w-3.5" /> Acrescentar equipamentos
+                             </Button>
+                           )}
+                           {renterItemControls(order, groupItemsOf(order))}
+                         </div>
+                       )}
 
                        {(order._direction === 'received' || isAdmin) && (
                          <div className="flex gap-2 justify-end">
@@ -1238,6 +1402,8 @@ export default function Dashboard() {
                      </div>
                    </Card>
 
+                   {deliveryCodeCards(groupItemsOf(order))}
+
                    {/* Contrato do pedido: o equipamento só sai com as duas assinaturas */}
                    <OrderContracts bookings={[order]} role={order._direction === 'sent' ? 'renter' : 'provider'} />
 
@@ -1254,6 +1420,9 @@ export default function Dashboard() {
 
                    {/* Logística reversa: devolução e prorrogação */}
                    <OrderReturnPanel order={order} />
+
+                   {/* Conversa com a locadora (ou com o cliente) durante o pedido */}
+                   {orderChats([order])}
                  </div>
                );
              }
@@ -1304,6 +1473,8 @@ export default function Dashboard() {
                                  {directionBadge(lead)}
                                  <p className="font-black text-zinc-100 tracking-tight uppercase truncate">{label || `${items.length} equipamentos`}</p>
                                  <p className="text-xs text-zinc-500 truncate">{names}</p>
+                                 {hasUnread(items) && <p className="text-[11px] font-bold text-primary flex items-center gap-1"><MessageCircle className="h-3 w-3" /> Nova mensagem</p>}
+                                 {items.some((i: any) => i.removal_requested_at) && <p className="text-[11px] font-bold text-amber-400">Remoção de item aguardando</p>}
                                  <p className="text-xs text-zinc-500 truncate">
                                    {counterpart(lead)} · {periodLine(lead)} · {unitsOf(items)} un.
                                  </p>
@@ -1349,6 +1520,8 @@ export default function Dashboard() {
                                  const rev = getDelivery(o)?.reverse_logistics_status;
                                  const tags: string[] = [];
                                  if (pendingExtensionIds?.has(o.id)) tags.push('Prorrogação pendente');
+                                 if (o.removal_requested_at) tags.push('Remoção aguardando');
+                                 if (hasUnread([o])) tags.push('Nova mensagem');
                                  if (rev === 'requested') tags.push('Devolução pedida');
                                  if (rev === 'collecting' || rev === 'in_transit') tags.push('Coleta em andamento');
                                  if (rev === 'returned') tags.push('Devolvido · em conferência');
@@ -1482,6 +1655,16 @@ export default function Dashboard() {
         onConfirm={handleConfirmDelete}
         loading={deleteMutation.isPending}
       />
+
+      {addingToOrder && (
+        <AddItemsModal
+          lead={addingToOrder}
+          existingEquipmentIds={(bookingsRequested || [])
+            .filter((b: any) => (b.project_id || b.id) === (addingToOrder.project_id || addingToOrder.id) && !['rejected', 'cancelled'].includes(b.status))
+            .map((b: any) => b.equipment_id)}
+          onClose={() => setAddingToOrder(null)}
+        />
+      )}
 
       <EditBookingModal
         booking={editingBooking}

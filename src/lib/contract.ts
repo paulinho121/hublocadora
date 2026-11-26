@@ -26,6 +26,8 @@ export interface ContractItem {
 
 export interface ContractData {
   project_name?: string | null;
+  /** Número da ordem de serviço do cliente (opcional) */
+  client_os?: string | null;
   company: { name: string; document?: string | null; address?: string | null; city?: string | null; state?: string | null };
   renter: { name?: string | null; email?: string | null; company_name?: string | null; company_document?: string | null };
   pickup_date: string;
@@ -137,7 +139,7 @@ export function renderContractText(data: ContractData, code: string): string {
 
   return [
     'CONTRATO DE LOCAÇÃO DE EQUIPAMENTOS AUDIOVISUAIS',
-    `Nº ${code}${data.project_name ? ` · Projeto: ${data.project_name}` : ''}`,
+    `Nº ${code}${data.project_name ? ` · Projeto: ${data.project_name}` : ''}${data.client_os ? ` · OS do locatário: ${data.client_os}` : ''}`,
     '',
     'PARTES',
     `LOCADORA: ${c.name}${c.document ? `, inscrita no CNPJ/CPF ${formatDocument(c.document)}` : ''}${c.address ? `, com endereço em ${c.address}` : ''}.`,

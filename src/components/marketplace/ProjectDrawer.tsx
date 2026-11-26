@@ -72,6 +72,8 @@ export function ProjectDrawer() {
   const [deliveryContact, setDeliveryContact] = useState('');
   const [showDetails, setShowDetails] = useState(false);
   const [notes, setNotes] = useState('');
+  // Número da ordem de serviço do próprio cliente (vai no pedido e no contrato)
+  const [clientOs, setClientOs] = useState('');
 
   // ── auto-fill company address when switching to delivery ───────────────────
   useEffect(() => {
@@ -191,6 +193,7 @@ export function ProjectDrawer() {
           shoot_start_date:     state.shootStartDate,
           shoot_end_date:       state.shootEndDate,
           shoot_dates:          state.shootDates,
+          client_os_number:     clientOs.trim() || null,
           total_amount:         item.equipment.daily_rate * item.quantity * totalDays,
           status:               'pending',
           quantity:             item.quantity,
@@ -232,7 +235,7 @@ export function ProjectDrawer() {
     setResults(out);
     setIsSubmitting(false);
 
-    if (fail === 0) { clearCart(); setNotes(''); setShowDetails(false); }
+    if (fail === 0) { clearCart(); setNotes(''); setClientOs(''); setShowDetails(false); }
   };
 
   const allOk = Object.values(availMap).length > 0 &&
@@ -610,12 +613,28 @@ export function ProjectDrawer() {
                           <Plus className={`w-4 h-4 text-primary transition-transform ${showDetails ? 'rotate-45' : ''}`} />
                           Adicionar detalhes (opcional)
                         </span>
-                        {!showDetails && (state.projectName || notes) && (
+                        {!showDetails && (state.projectName || notes || clientOs) && (
                           <span className="text-[11px] text-zinc-500 font-medium">preenchido</span>
                         )}
                       </button>
                       {showDetails && (
                         <div className="flex flex-col gap-3 mt-3">
+                          <div>
+                            <label htmlFor="client-os" className="block text-[11px] font-semibold text-zinc-500 mb-1.5">
+                              Nº da sua OS (ordem de serviço)
+                            </label>
+                            <input
+                              id="client-os"
+                              type="text"
+                              inputMode="text"
+                              maxLength={40}
+                              value={clientOs}
+                              onChange={e => setClientOs(e.target.value)}
+                              placeholder="Ex: OS-2026-0153"
+                              className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-3 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-primary/50 focus:ring-1 focus:ring-primary/20 transition-all"
+                            />
+                            <p className="text-[11px] text-zinc-500 mt-1">Aparece no pedido e no contrato, para você conciliar com o seu controle.</p>
+                          </div>
                           <div>
                             <label className="block text-[11px] font-semibold text-zinc-500 mb-1.5">
                               Nome da produção

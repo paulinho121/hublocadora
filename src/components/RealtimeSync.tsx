@@ -23,6 +23,7 @@ const KEYS_BY_TABLE: Record<string, string[]> = {
   deliveries: ['deliveries', 'bookings', 'projects'],
   booking_extensions: ['booking-extensions', 'booking-extensions-pending', 'bookings'],
   rental_contracts: ['rental-contracts'],
+  order_messages: ['order-messages', 'order-messages-unread'],
 };
 
 const BATCH_MS = 300;

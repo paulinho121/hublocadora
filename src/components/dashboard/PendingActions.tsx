@@ -105,7 +105,12 @@ export function buildPendingActions({ bookingsReceived, bookingsRequested, pendi
       actions.push({ id: `late-${b.id}`, tone: 'urgent', icon: AlertTriangle, title: 'Devolução atrasada', detail: `${name(b)} · era ${shortDate(b.end_date)} · ${client(b)}`, openKey: b.id });
     }
 
-    // 5. Prorrogação pedida pelo cliente
+    // 5. Cliente pediu para remover um item aprovado
+    if (b.status === 'approved' && b.removal_requested_at) {
+      actions.push({ id: `rm-${b.id}`, tone: 'normal', icon: Undo2, title: 'Responder remoção de item', detail: `${name(b)} · ${client(b)}`, openKey: b.id });
+    }
+
+    // 6. Prorrogação pedida pelo cliente
     if (pendingExtensionIds?.has(b.id)) {
       actions.push({ id: `ext-${b.id}`, tone: 'normal', icon: CalendarPlus, title: 'Responder prorrogação', detail: `${name(b)} · ${client(b)}`, openKey: b.id });
     }

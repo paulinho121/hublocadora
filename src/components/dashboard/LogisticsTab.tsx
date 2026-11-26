@@ -209,8 +209,10 @@ export function LogisticsTab({ tenantId, bookingId, viewerRole }: {
                     return;
                 }
                 
+                // O código vale para todos os itens desta locadora no pedido: todos foram confirmados
                 queryClient.invalidateQueries({ queryKey: ['deliveries'] });
-                console.log("Entrega confirmada via token!");
+                queryClient.invalidateQueries({ queryKey: ['bookings'] });
+                toast.success('Código confirmado: entrega registrada para todos os itens desta locadora no pedido.');
                 return;
             } catch (err: any) {
                 toast.error(`Erro na validação: ${friendlyError(err)}`);
@@ -396,7 +398,7 @@ export function LogisticsTab({ tenantId, bookingId, viewerRole }: {
                             {/* Token Input for Fulfiller during Delivery Confirmation */}
                             {delivery.status === 'shipped' && isFulfiller && (
                                 <div className="space-y-2">
-                                    <p className="text-[11px] font-semibold text-zinc-400 ">Validar Token de Entrega</p>
+                                    <p className="text-[11px] font-semibold text-zinc-400 ">Código do cliente (confirma todos os itens deste pedido)</p>
                                     <Input 
                                         placeholder="0000"
                                         maxLength={4}

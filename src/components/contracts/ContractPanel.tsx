@@ -46,7 +46,7 @@ export function ContractPanel({ bookings, role }: { bookings: any[]; role: Role 
   const contract = contractFor(contracts, required.map(b => b.id));
 
   if (!contract) {
-    // Contrato só nasce quando a locadora responde todos os itens dela
+    // Contrato só nasce quando a locadora responde e separa todos os itens dela
     if (!required.some(b => b.status === 'pending')) return null;
     return (
       <section className="rounded-3xl border border-zinc-900 bg-zinc-900/30 p-5 md:p-6 flex gap-3 items-start">
@@ -55,8 +55,8 @@ export function ContractPanel({ bookings, role }: { bookings: any[]; role: Role 
           <p className="text-sm font-bold text-zinc-200">Contrato de locação</p>
           <p className="text-sm text-zinc-500">
             {role === 'provider'
-              ? 'O contrato é gerado quando você aprovar o pedido. O cliente assina e você contra-assina.'
-              : 'O contrato é gerado quando a locadora aprovar o pedido. Você assina e a locadora contra-assina.'}
+              ? 'O contrato é gerado quando você terminar de separar os itens (Pronto). O cliente assina e você contra-assina antes de sair.'
+              : 'O contrato é gerado quando a locadora terminar de separar o pedido. Você assina e a locadora contra-assina antes da retirada/entrega.'}
           </p>
         </div>
       </section>
