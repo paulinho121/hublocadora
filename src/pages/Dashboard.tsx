@@ -74,6 +74,7 @@ import { InventoryStatusReport } from '@/components/dashboard/InventoryStatusRep
 import { InternalTransfersSection } from '@/components/dashboard/InternalTransfersSection';
 import { PendingActions, buildPendingActions } from '@/components/dashboard/PendingActions';
 import { OrderChat } from '@/components/dashboard/OrderChat';
+import { VerifiedBadge } from '@/components/ui/verified-badge';
 import { OrderFulfillmentPanel, trackingItem } from '@/components/dashboard/OrderFulfillmentPanel';
 import { clearNewOrder } from '@/lib/orderAlerts';
 import { OrderChangeModal } from '@/components/dashboard/OrderChangeModal';
@@ -633,7 +634,10 @@ export default function Dashboard() {
               </div>
               <div className="min-w-0 leading-tight">
                 <p className={`text-xs ${onBrandHeader ? 'text-white/75' : 'text-zinc-500'}`}>Olá,</p>
-                <p className="text-base font-semibold truncate">{isBranchManager ? branch?.name : company?.name}</p>
+                <p className="text-base font-semibold flex items-center gap-1.5 min-w-0">
+                  <span className="truncate">{isBranchManager ? branch?.name : company?.name}</span>
+                  {!isBranchManager && company?.is_verified && <VerifiedBadge />}
+                </p>
               </div>
            </div>
            
