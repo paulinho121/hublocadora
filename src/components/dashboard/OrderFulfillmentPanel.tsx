@@ -8,6 +8,7 @@ import { supabase } from '@/lib/supabase';
 import { friendlyError } from '@/lib/errors';
 import { OrderProgress } from './OrderProgress';
 import { DriverTrackingModal } from './DriverTrackingModal';
+import { ReceiptPhotoGallery, ReceiptPhotoPicker, uploadReceiptPhotos } from './ReceiptPhotos';
 
 /**
  * Andamento ÚNICO do pedido de uma locadora: todos os itens dela andam juntos
@@ -57,6 +58,8 @@ export function OrderFulfillmentPanel({ items, role, companyLabel }: OrderFulfil
   const [token, setToken] = useState('');
   const [serials, setSerials] = useState<Record<string, string>>({});
   const [tracking, setTracking] = useState<any | null>(null);
+  // Fotos anexadas pelo cliente ao confirmar o recebimento
+  const [photos, setPhotos] = useState<File[]>([]);
 
   const live = fulfillmentItems(items);
   const stage = orderStage(items);
@@ -76,6 +79,7 @@ export function OrderFulfillmentPanel({ items, role, companyLabel }: OrderFulfil
     queryClient.invalidateQueries({ queryKey: ['bookings'] });
     queryClient.invalidateQueries({ queryKey: ['deliveries'] });
     queryClient.invalidateQueries({ queryKey: ['rental-contracts'] });
+    queryClient.invalidateQueries({ queryKey: ['receipt-photos'] });
   };
 
   const run = async (fn: () => Promise<void>, success: string) => {
@@ -123,6 +127,15 @@ export function OrderFulfillmentPanel({ items, role, companyLabel }: OrderFulfil
 
   // Cliente: recebeu tudo
   const confirmReceipt = () => run(async () => {
+    // Primeiro as fotos: se não subirem, o recebimento não é confirmado e a pessoa tenta de novo
+    if (photos.length > 0) {
+      try {
+        await uploadReceiptPhotos(lead.project_id || lead.id, lead.company_id, photos);
+      } catch (e) {
+        throw new Error(`Não foi possível enviar as fotos. Tente de novo ou confirme sem fotos. (${friendlyError(e)})`);
+      }
+      setPhotos([]);
+    }
     for (const i of live) {
       const d = getDelivery(i);
       if (d?.status !== 'delivered') continue;
@@ -248,10 +261,18 @@ export function OrderFulfillmentPanel({ items, role, companyLabel }: OrderFulfil
 
       {/* ── Cliente: recebeu tudo ── */}
       {role === 'renter' && stage === 'delivered' && (
-        <Button disabled={busy} onClick={confirmReceipt} className="w-full sm:w-auto h-12 rounded-xl font-semibold gap-2 bg-emerald-600 hover:bg-emerald-500">
-          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <><CheckCircle2 className="h-4 w-4" /> Recebi tudo — confirmar</>}
-        </Button>
+        <div className="space-y-4">
+          <ReceiptPhotoPicker files={photos} onChange={setPhotos} disabled={busy} />
+          <Button disabled={busy} onClick={confirmReceipt} className="w-full sm:w-auto h-12 rounded-xl font-semibold gap-2 bg-emerald-600 hover:bg-emerald-500">
+            {busy
+              ? <><Loader2 className="h-4 w-4 animate-spin" /> {photos.length > 0 ? 'Enviando fotos…' : 'Confirmando…'}</>
+              : <><CheckCircle2 className="h-4 w-4" /> {photos.length > 0 ? `Recebi tudo — confirmar com ${photos.length} ${photos.length === 1 ? 'foto' : 'fotos'}` : 'Recebi tudo — confirmar'}</>}
+          </Button>
+        </div>
       )}
+
+      {/* Depois de confirmado: as fotos ficam no pedido para as duas partes */}
+      {stage === 'confirmed' && lead && <ReceiptPhotoGallery groupKey={lead.project_id || lead.id} companyId={lead.company_id} />}
 
       {tracking && <DriverTrackingModal delivery={tracking} onClose={() => setTracking(null)} />}
     </section>
