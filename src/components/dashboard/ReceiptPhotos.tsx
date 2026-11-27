@@ -13,20 +13,50 @@ import { supabase } from '@/lib/supabase';
 const BUCKET = 'order-photos';
 export const MAX_RECEIPT_PHOTOS = 6;
 
-/** Reduz a foto no aparelho (lado maior 1600 px, JPEG) para subir rápido no 4G */
-async function compressImage(file: File): Promise<Blob> {
+// Meta por foto: pequena o bastante para não pesar no banco, nítida o bastante para ver o equipamento
+const TARGET_BYTES = 250 * 1024;
+const MAX_BYTES = 1024 * 1024; // o bucket recusa acima disso (V54)
+const ATTEMPTS = [
+  { side: 1280, quality: 0.6 },
+  { side: 1024, quality: 0.5 },
+  { side: 800, quality: 0.4 },
+];
+
+function encode(canvas: HTMLCanvasElement, quality: number): Promise<Blob | null> {
+  // WebP onde o navegador gera (≈30% menor); senão JPEG
+  return new Promise(resolve => canvas.toBlob(webp => {
+    if (webp && webp.type === 'image/webp') return resolve(webp);
+    canvas.toBlob(resolve, 'image/jpeg', quality);
+  }, 'image/webp', quality));
+}
+
+/**
+ * Reduz a foto no aparelho antes de enviar: até 1280 px no lado maior, WebP/JPEG
+ * comprimido, mirando ~250 KB. Nunca envia o original pesado.
+ */
+export async function compressImage(file: File): Promise<Blob> {
+  let bitmap: ImageBitmap;
   try {
-    const bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw new Error(`Não foi possível ler a foto "${file.name}". Tire outra foto ou escolha uma imagem JPG/PNG.`);
+  }
+  let best: Blob | null = null;
+  for (const { side, quality } of ATTEMPTS) {
+    const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(bitmap.width * scale);
     canvas.height = Math.round(bitmap.height * scale);
     canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.82));
-    return blob && blob.size < file.size ? blob : file;
-  } catch {
-    return file; // formato que o navegador não abre: envia como está
+    const blob = await encode(canvas, quality);
+    if (blob && (!best || blob.size < best.size)) best = blob;
+    if (best && best.size <= TARGET_BYTES) break;
   }
+  bitmap.close?.();
+  if (!best || best.size > MAX_BYTES) {
+    throw new Error(`A foto "${file.name}" ficou grande demais mesmo reduzida. Tire outra foto.`);
+  }
+  return best;
 }
 
 /** Envia as fotos e registra no pedido. Devolve quantas foram enviadas. */
@@ -34,7 +64,7 @@ export async function uploadReceiptPhotos(groupKey: string, companyId: string, f
   let sent = 0;
   for (const file of files) {
     const blob = await compressImage(file);
-    const ext = blob.type === 'image/jpeg' ? 'jpg' : (file.name.split('.').pop() || 'jpg').toLowerCase();
+    const ext = blob.type === 'image/webp' ? 'webp' : 'jpg';
     const path = `${groupKey}/${companyId}/${crypto.randomUUID()}.${ext}`;
     const { error: upErr } = await supabase.storage.from(BUCKET).upload(path, blob, { contentType: blob.type || file.type, upsert: false });
     if (upErr) throw upErr;
