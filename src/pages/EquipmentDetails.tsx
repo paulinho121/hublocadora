@@ -42,6 +42,7 @@ import { RentalSchedule, defaultSchedule, scheduleForShoot, scheduleForShootDays
 import { ShootDaysPicker } from '@/components/marketplace/ShootDaysPicker';
 import { EquipmentGallery } from '@/components/marketplace/EquipmentGallery';
 import { CompanyInfoCard } from '@/components/marketplace/CompanyInfoCard';
+import { VerifiedBadge } from '@/components/ui/verified-badge';
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -315,12 +316,14 @@ function InlineBookingPanel({ equipment }: { equipment: Equipment }) {
         </p>
       </div>
 
-      {/* ── Trust badges ──────────────────────────────────────────────────── */}
-      <div className="flex items-center justify-center gap-4 pt-2">
-        <span className="text-[11px] font-semibold text-zinc-400 flex items-center gap-1">
-          <ShieldCheck className="w-3 h-3 text-emerald-600" /> Locadora verificada pelo CineHub
-        </span>
-      </div>
+      {/* ── Selo de confiança: só para locadora verificada pelo admin ────────── */}
+      {(equipment as any).company?.is_verified && (
+        <div className="flex items-center justify-center gap-4 pt-2">
+          <span className="text-[11px] font-semibold text-zinc-400 flex items-center gap-1.5">
+            <VerifiedBadge /> Locadora verificada pelo CineHub
+          </span>
+        </div>
+      )}
     </div>
   );
 }
@@ -479,6 +482,7 @@ export default function EquipmentDetails() {
                     ? <img src={equipment.company.logo_url} alt="" className="w-4 h-4 rounded-md object-cover shrink-0" />
                     : <Building2 className="w-3 h-3 text-primary shrink-0" />}
                   <span>{equipment.company?.name ?? 'Matriz'}</span>
+                  {equipment.company?.is_verified && <VerifiedBadge />}
                 </div>
                 <div className="flex items-center gap-1 text-zinc-300 text-[11px] font-semibold bg-zinc-900 border border-zinc-800 px-3 py-1 rounded-xl">
                   <MapPin className="w-3 h-3 text-primary" />

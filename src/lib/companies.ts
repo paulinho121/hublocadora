@@ -7,7 +7,7 @@ import { supabase } from '@/lib/supabase';
  * Um select('*') em companies falha com "permission denied".
  */
 export const COMPANY_PUBLIC_COLUMNS: string =
-  'id, owner_id, name, description, logo_url, address_city, address_state, state_uf, status, created_at, parent_company_id';
+  'id, owner_id, name, description, logo_url, address_city, address_state, state_uf, status, created_at, parent_company_id, is_verified';
 
 /** Completa a empresa com os campos privados, se o usuário for dono/membro ou admin. */
 export async function withPrivateFields<T extends { id: string }>(company: T): Promise<T> {

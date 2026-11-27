@@ -24,7 +24,8 @@ import { Dialog } from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import { friendlyError } from '@/lib/errors';
 import { confirmAction } from '@/components/ui/confirm-dialog';
-import { Trash2 as TrashIcon, Loader2 as SpinnerIcon } from 'lucide-react';
+import { Trash2 as TrashIcon, Loader2 as SpinnerIcon, BadgeCheck } from 'lucide-react';
+import { VerifiedBadge } from '@/components/ui/verified-badge';
 
 type TabType = 'overview' | 'companies' | 'bookings' | 'users' | 'network' | 'equipment';
 
@@ -215,6 +216,32 @@ export default function Admin() {
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['admin-bookings'] }),
   });
+
+  // Selo de verificada (V55)
+  const [verifyingCompanyId, setVerifyingCompanyId] = useState<string | null>(null);
+  const toggleVerified = async (company: { id: string; name: string; is_verified?: boolean }) => {
+    const give = !company.is_verified;
+    if (!give) {
+      const ok = await confirmAction({
+        title: `Tirar o selo de verificada de ${company.name}?`,
+        description: 'O selo deixa de aparecer para os clientes no marketplace.',
+        confirmLabel: 'Tirar selo',
+        destructive: true,
+      });
+      if (!ok) return;
+    }
+    setVerifyingCompanyId(company.id);
+    try {
+      const { error } = await supabase.rpc('admin_set_company_verified', { p_company_id: company.id, p_verified: give });
+      if (error) throw error;
+      toast.success(give ? `${company.name} agora é verificada.` : `Selo de ${company.name} removido.`);
+      queryClient.invalidateQueries({ queryKey: ['admin-companies'] });
+    } catch (e) {
+      toast.error(friendlyError(e, 'Não foi possível alterar o selo.'));
+    } finally {
+      setVerifyingCompanyId(null);
+    }
+  };
 
   const updateCompanyStatus = useMutation({
     mutationFn: async ({ id, status }: { id: string; status: 'approved' | 'suspended' }) => {
@@ -839,7 +866,7 @@ export default function Admin() {
                               {company.name?.charAt(0)}
                             </div>
                             <div>
-                              <p className="text-xs font-black text-zinc-200 group-hover:text-primary transition-colors">{company.name}</p>
+                              <p className="text-xs font-black text-zinc-200 group-hover:text-primary transition-colors flex items-center gap-1">{company.name}{company.is_verified && <VerifiedBadge />}</p>
                               <p className="text-[11px] text-zinc-400 font-bold">{company.document}</p>
                             </div>
                           </div>
@@ -895,6 +922,20 @@ export default function Admin() {
                                 title="Reativar"
                               >
                                 {updatingCompanyId === company.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                              </Button>
+                            )}
+                            {(company.status === 'approved' || company.status === 'active') && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => toggleVerified(company)}
+                                disabled={verifyingCompanyId === company.id}
+                                className={`h-7 px-2 rounded-lg text-[11px] font-semibold gap-1 ${company.is_verified ? 'text-sky-500 hover:bg-sky-500/10' : 'text-zinc-500 hover:text-sky-500 hover:bg-sky-500/10'}`}
+                                title={company.is_verified ? 'Tirar o selo de verificada' : 'Dar o selo de verificada'}
+                              >
+                                {verifyingCompanyId === company.id
+                                  ? <SpinnerIcon className="h-3 w-3 animate-spin" />
+                                  : <><BadgeCheck className="h-3.5 w-3.5" /> {company.is_verified ? 'Verificada' : 'Verificar'}</>}
                               </Button>
                             )}
                             <Button

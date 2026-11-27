@@ -5,6 +5,7 @@ import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 
 import { supabase } from '@/lib/supabase';
+import { VerifiedBadge } from '@/components/ui/verified-badge';
 
 interface PublicCompany {
   id: string;
@@ -14,6 +15,7 @@ interface PublicCompany {
   address_city?: string | null;
   address_state?: string | null;
   created_at?: string | null;
+  is_verified?: boolean;
 }
 
 /** "Sobre a locadora": quem aluga o equipamento, onde fica e há quanto tempo está no CineHub */
@@ -52,7 +54,11 @@ export function CompanyInfoCard({ company }: { company?: PublicCompany | null })
         </div>
         <div className="min-w-0">
           <p className="text-[11px] font-semibold text-zinc-500">Locadora</p>
-          <h3 id="company-info-title" className="text-base font-bold text-white truncate">{company.name}</h3>
+          <h3 id="company-info-title" className="text-base font-bold text-white flex items-center gap-1.5 min-w-0">
+            <span className="truncate">{company.name}</span>
+            {company.is_verified && <VerifiedBadge />}
+          </h3>
+          {company.is_verified && <p className="text-xs text-sky-500 font-medium">Verificada pelo CineHub</p>}
         </div>
       </div>
 

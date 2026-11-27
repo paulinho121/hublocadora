@@ -10,6 +10,8 @@ export interface Profile {
 
 export interface Company {
     id: string; 
+    /** Selo de verificada, dado pelo admin do CineHub (V55) */
+    is_verified?: boolean;
     owner_id: string; 
     name: string;
     document: string; 

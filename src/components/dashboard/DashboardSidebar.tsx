@@ -25,6 +25,7 @@ import { useTenant } from "@/contexts/TenantContext";
 import { NotificationCenter } from "./NotificationCenter";
 import { motion } from "motion/react";
 import { useNewOrderFlag } from "@/lib/orderAlerts";
+import { VerifiedBadge } from "@/components/ui/verified-badge";
 
 interface SidebarProps {
   activeTab: string;
@@ -119,10 +120,17 @@ export function DashboardSidebar({ activeTab, onTabChange, companyName }: Sideba
               <h2 className="text-base font-black tracking-tighter uppercase truncate leading-none mb-1">
                 {companyName || 'Moving'}
               </h2>
-              <div className="flex items-center gap-1.5 shrink-0">
-                 <div className="h-1 w-1 rounded-full bg-emerald-500" />
-                 <span className="text-[11px] font-semibold text-zinc-500 truncate">Locadora Verificada</span>
-              </div>
+              {company?.is_verified ? (
+                <div className="flex items-center gap-1.5 shrink-0">
+                   <VerifiedBadge />
+                   <span className="text-[11px] font-semibold text-sky-500 truncate">Locadora verificada</span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5 shrink-0">
+                   <div className="h-1 w-1 rounded-full bg-emerald-500" />
+                   <span className="text-[11px] font-semibold text-zinc-500 truncate">Locadora</span>
+                </div>
+              )}
             </div>
           )}
           {/* Notification bell — top right of header */}
