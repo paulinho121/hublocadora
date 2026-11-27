@@ -1,8 +1,9 @@
-import { createContext, useContext, useReducer, useEffect, useMemo, ReactNode } from 'react';
+import { createContext, useContext, useReducer, useEffect, useMemo, useRef, useState, ReactNode } from 'react';
 import { Equipment } from '@/types/database';
 import {
   RentalSchedule, defaultSchedule, scheduleForShoot, scheduleForShootDays, clampPickup, clampReturn, dateRange, todayStr,
 } from '@/lib/schedule';
+import { DeliveryMethodDialog, DeliveryChoice } from '@/components/marketplace/DeliveryMethodDialog';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -24,6 +25,10 @@ interface ProjectState {
   shootEndDate: string;
   projectName: string;
   isDrawerOpen: boolean;
+  /** Retirada ou entrega do pedido inteiro (null = ainda não escolhida) */
+  deliveryMethod: 'pickup' | 'delivery' | null;
+  deliveryAddress: string;
+  deliveryContact: string;
 }
 
 type ProjectAction =
@@ -32,6 +37,7 @@ type ProjectAction =
   | { type: 'UPDATE_QUANTITY'; equipmentId: string; quantity: number }
   | { type: 'SET_SCHEDULE'; schedule: RentalSchedule }
   | { type: 'SET_PROJECT_NAME'; name: string }
+  | { type: 'SET_DELIVERY'; method: 'pickup' | 'delivery'; address: string; contact: string }
   | { type: 'OPEN_DRAWER' }
   | { type: 'CLOSE_DRAWER' }
   | { type: 'CLEAR_CART' };
@@ -40,6 +46,13 @@ interface ProjectContextType {
   state: ProjectState;
   /** Adiciona ao pedido; se o item já estiver lá e vier quantidade, atualiza a quantidade */
   addItem: (equipment: Equipment, quantity?: number) => void;
+  /**
+   * Adiciona pelo botão "Adicionar ao pedido": se a modalidade (retirada/entrega)
+   * ainda não foi escolhida, pergunta antes. Resolve false se a pessoa desistir.
+   */
+  addToOrder: (equipment: Equipment, quantity?: number) => Promise<boolean>;
+  /** Retirada ou entrega do pedido (com endereço e quem recebe, na entrega) */
+  setDelivery: (method: 'pickup' | 'delivery', address?: string, contact?: string) => void;
   removeItem: (equipmentId: string) => void;
   updateQuantity: (equipmentId: string, quantity: number) => void;
   /** Agenda completa (retirada, gravação e devolução), já validada */
@@ -79,6 +92,9 @@ const makeDefaultState = (): ProjectState => ({
   ...scheduleToState(defaultSchedule()),
   projectName: '',
   isDrawerOpen: false,
+  deliveryMethod: null,
+  deliveryAddress: '',
+  deliveryContact: '',
 });
 const defaultState: ProjectState = makeDefaultState();
 
@@ -113,6 +129,8 @@ function projectReducer(state: ProjectState, action: ProjectAction): ProjectStat
       return { ...state, ...scheduleToState(action.schedule) };
     case 'SET_PROJECT_NAME':
       return { ...state, projectName: action.name };
+    case 'SET_DELIVERY':
+      return { ...state, deliveryMethod: action.method, deliveryAddress: action.address, deliveryContact: action.contact };
     case 'OPEN_DRAWER':
       return { ...state, isDrawerOpen: true };
     case 'CLOSE_DRAWER':
@@ -167,6 +185,15 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     }
   }, [state]);
 
+  // Pergunta de retirada/entrega (no primeiro item do pedido)
+  const [prompt, setPrompt] = useState<{ equipment: Equipment; quantity?: number } | null>(null);
+  const promptResolve = useRef<((ok: boolean) => void) | null>(null);
+  const closePrompt = (ok: boolean) => {
+    promptResolve.current?.(ok);
+    promptResolve.current = null;
+    setPrompt(null);
+  };
+
   // Cobra-se só os dias de gravação marcados
   const totalDays = Math.max(1, state.shootDates.length);
 
@@ -182,6 +209,19 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const value: ProjectContextType = {
     state,
     addItem:        (equipment, quantity)  => dispatch({ type: 'ADD_ITEM', equipment, quantity }),
+    addToOrder:     (equipment, quantity)  => {
+      if (state.deliveryMethod) {
+        dispatch({ type: 'ADD_ITEM', equipment, quantity });
+        return Promise.resolve(true);
+      }
+      return new Promise<boolean>(resolve => {
+        promptResolve.current?.(false);
+        promptResolve.current = resolve;
+        setPrompt({ equipment, quantity });
+      });
+    },
+    setDelivery:    (method, address = '', contact = '') =>
+      dispatch({ type: 'SET_DELIVERY', method, address: method === 'delivery' ? address : '', contact: method === 'delivery' ? contact : '' }),
     removeItem:     (equipmentId)          => dispatch({ type: 'REMOVE_ITEM', equipmentId }),
     updateQuantity: (equipmentId, quantity)=> dispatch({ type: 'UPDATE_QUANTITY', equipmentId, quantity }),
     setSchedule:    (schedule)             => dispatch({ type: 'SET_SCHEDULE', schedule }),
@@ -204,7 +244,23 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     estimatedTotal,
   };
 
-  return <ProjectContext.Provider value={value}>{children}</ProjectContext.Provider>;
+  return (
+    <ProjectContext.Provider value={value}>
+      {children}
+      {prompt && (
+        <DeliveryMethodDialog
+          equipmentName={prompt.equipment.name}
+          initial={{ address: state.deliveryAddress, contact: state.deliveryContact }}
+          onCancel={() => closePrompt(false)}
+          onConfirm={(choice: DeliveryChoice) => {
+            dispatch({ type: 'SET_DELIVERY', method: choice.method, address: choice.method === 'delivery' ? choice.address : '', contact: choice.method === 'delivery' ? choice.contact : '' });
+            dispatch({ type: 'ADD_ITEM', equipment: prompt.equipment, quantity: prompt.quantity });
+            closePrompt(true);
+          }}
+        />
+      )}
+    </ProjectContext.Provider>
+  );
 }
 
 export function useProject() {

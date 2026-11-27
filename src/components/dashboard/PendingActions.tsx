@@ -114,6 +114,11 @@ export function buildPendingActions({ bookingsReceived, bookingsRequested, pendi
       actions.push({ id: `rm-${b.id}`, tone: 'normal', icon: Undo2, title: 'Responder remoção de item', detail: `${name(b)} · ${client(b)}`, openKey: keyOf(b), group: `${keyOf(b)}:${b.company_id}`, party: client(b) });
     }
 
+    // 5b. Cliente pediu para trocar a modalidade (retirada ↔ entrega)
+    if (b.status === 'approved' && b.delivery_change) {
+      actions.push({ id: `dc-${b.id}`, tone: 'normal', icon: Truck, title: 'Responder troca de modalidade', detail: `${name(b)} · ${client(b)}`, openKey: keyOf(b), group: `${keyOf(b)}:${b.company_id}`, party: client(b) });
+    }
+
     // 6. Prorrogação pedida pelo cliente
     if (pendingExtensionIds?.has(b.id)) {
       actions.push({ id: `ext-${b.id}`, tone: 'normal', icon: CalendarPlus, title: 'Responder prorrogação', detail: `${name(b)} · ${client(b)}`, openKey: keyOf(b), group: `${keyOf(b)}:${b.company_id}`, party: client(b) });

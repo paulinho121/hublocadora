@@ -19,7 +19,7 @@ const brl = (v: number) =>
 /** "Combine com": equipamentos sugeridos pela locadora, com botão de adicionar ao pedido */
 export function SuggestedEquipments({ equipment }: { equipment: Equipment }) {
   const navigate = useNavigate();
-  const { addItem, isInCart, openDrawer } = useProject();
+  const { addToOrder, isInCart, openDrawer } = useProject();
   const ids = getSuggestedIds(equipment).filter(id => id !== equipment.id);
 
   const { data: suggested = [] } = useQuery({
@@ -40,8 +40,8 @@ export function SuggestedEquipments({ equipment }: { equipment: Equipment }) {
 
   if (suggested.length === 0) return null;
 
-  const handleAdd = (item: Equipment) => {
-    addItem(item);
+  const handleAdd = async (item: Equipment) => {
+    if (!(await addToOrder(item))) return;
     toast.success(`${item.name} adicionado ao pedido!`, {
       action: { label: 'Ver pedido', onClick: openDrawer },
     });

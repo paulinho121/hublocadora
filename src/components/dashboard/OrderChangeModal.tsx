@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Camera, Check, Loader2, Minus, Plus, Search, X } from 'lucide-react';
+import { ArrowLeft, Camera, Check, Loader2, MapPin, Minus, Plus, Search, Store, Truck, User, X } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
@@ -56,6 +56,15 @@ export function OrderChangeModal({ items, onClose }: OrderChangeModalProps) {
   const [search, setSearch] = useState('');
   const [saving, setSaving] = useState(false);
 
+  // Modalidade: retirada na locadora ou entrega no local (troca só antes de o pedido sair)
+  const currentMethod: 'pickup' | 'delivery' = lead.delivery_method === 'delivery' ? 'delivery' : 'pickup';
+  const [method, setMethod] = useState<'pickup' | 'delivery'>(currentMethod);
+  const [address, setAddress] = useState<string>(lead.delivery_address || '');
+  const [contact, setContact] = useState<string>(lead.delivery_contact || '');
+  const canChangeDelivery = live.length > 0 && live.every(i =>
+    ['pending', 'approved'].includes(i.status) && ['pending', 'picking', 'ready'].includes(getDelivery(i)?.status || 'pending'));
+  const deliveryPending = live.some(i => i.delivery_change);
+
   const shootDates: string[] = lead.shoot_dates?.length ? lead.shoot_dates : [];
   const days = shootDates.length || Math.max(1, Math.round((new Date(lead.end_date + 'T00:00').getTime() - new Date(lead.start_date + 'T00:00').getTime()) / 86_400_000));
   // Já existe contrato/separação? Então a alteração gera um contrato novo
@@ -88,7 +97,12 @@ export function OrderChangeModal({ items, onClose }: OrderChangeModalProps) {
   const toAdd = options.filter(e => (qty[e.id] || 0) > 0);
   const addTotal = toAdd.reduce((s, e) => s + e.daily_rate * (qty[e.id] || 0) * days, 0);
   const removeTotal = toRemove.reduce((s, i) => s + (i.total_amount || 0), 0);
-  const nothing = toRemove.length === 0 && toAdd.length === 0;
+  const deliveryChanged = canChangeDelivery && (method !== currentMethod
+    || (method === 'delivery' && (address.trim() !== (lead.delivery_address || '') || contact.trim() !== (lead.delivery_contact || ''))));
+  const deliveryIncomplete = deliveryChanged && method === 'delivery' && (!address.trim() || !contact.trim());
+  const changeCount = toAdd.length + toRemove.length + (deliveryChanged ? 1 : 0);
+  const nothing = changeCount === 0;
+  const methodLabel = (m: string) => (m === 'delivery' ? 'Entrega no local' : 'Retirada na locadora');
 
   const change = (e: Equipment, delta: number) => {
     const max = free[e.id] ?? e.stock_quantity ?? 1;
@@ -118,10 +132,20 @@ export function OrderChangeModal({ items, onClose }: OrderChangeModalProps) {
       const { error } = await supabase.rpc('request_item_removal', { p_booking_id: i.id });
       if (error) errors.push(`${i.equipment?.name}: ${friendlyError(error, 'não foi possível remover.')}`);
     }
+    // Por último a modalidade: assim os itens novos (ainda pendentes) já seguem a nova
+    if (deliveryChanged) {
+      const { error } = await supabase.rpc('request_delivery_change', {
+        p_group_key: lead.project_id || lead.id,
+        p_method: method,
+        p_address: method === 'delivery' ? address.trim() : null,
+        p_contact: method === 'delivery' ? contact.trim() : null,
+      });
+      if (error) errors.push(`Modalidade: ${friendlyError(error, 'não foi possível trocar.')}`);
+    }
     setSaving(false);
     queryClient.invalidateQueries({ queryKey: ['bookings'] });
     if (errors.length) errors.forEach(m => toast.error(m));
-    if (errors.length < toAdd.length + toRemove.length) {
+    if (errors.length < changeCount) {
       toast.success('Alteração enviada. A locadora vai responder pelo pedido.');
       onClose();
     }
@@ -190,6 +214,60 @@ export function OrderChangeModal({ items, onClose }: OrderChangeModalProps) {
                 </div>
               </section>
 
+              {/* Modalidade */}
+              <section>
+                <h3 className="text-sm font-semibold text-white mb-1">Como você recebe o pedido</h3>
+                {!canChangeDelivery ? (
+                  <p className="text-xs text-zinc-500">{methodLabel(currentMethod)}. O pedido já saiu: não dá mais para trocar.</p>
+                ) : deliveryPending ? (
+                  <p className="text-xs text-amber-400">Já existe uma troca de modalidade aguardando a locadora.</p>
+                ) : (
+                  <>
+                    <p className="text-xs text-zinc-500 mb-3">Hoje: {methodLabel(currentMethod)}.</p>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(['pickup', 'delivery'] as const).map(m => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => setMethod(m)}
+                          aria-pressed={method === m}
+                          className={`flex items-center gap-2 p-3 rounded-2xl border text-left text-sm font-semibold transition-colors ${
+                            method === m ? 'border-primary bg-primary/10 text-primary' : 'border-zinc-800 bg-zinc-900/40 text-zinc-300 hover:border-zinc-700'
+                          }`}
+                        >
+                          {m === 'pickup' ? <Store className="h-4 w-4 shrink-0" /> : <Truck className="h-4 w-4 shrink-0" />}
+                          {m === 'pickup' ? 'Retirada' : 'Entrega no local'}
+                        </button>
+                      ))}
+                    </div>
+                    {method === 'delivery' && (
+                      <div className="mt-3 space-y-2">
+                        <div className="relative">
+                          <MapPin className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
+                          <input
+                            value={address}
+                            onChange={e => setAddress(e.target.value)}
+                            placeholder="Endereço de entrega"
+                            aria-label="Endereço de entrega"
+                            className="w-full h-11 bg-zinc-900 border border-zinc-800 rounded-xl pl-9 pr-3 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-primary/50"
+                          />
+                        </div>
+                        <div className="relative">
+                          <User className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
+                          <input
+                            value={contact}
+                            onChange={e => setContact(e.target.value)}
+                            placeholder="Quem vai receber"
+                            aria-label="Quem vai receber"
+                            className="w-full h-11 bg-zinc-900 border border-zinc-800 rounded-xl pl-9 pr-3 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-primary/50"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </section>
+
               {/* Acrescentar itens */}
               <section>
                 <h3 className="text-sm font-semibold text-white mb-1">Acrescentar ao pedido</h3>
@@ -254,6 +332,14 @@ export function OrderChangeModal({ items, onClose }: OrderChangeModalProps) {
                     <span className="text-sm font-semibold text-red-400 shrink-0">− {brl(i.total_amount || 0)}</span>
                   </div>
                 ))}
+                {deliveryChanged && (
+                  <div className="p-3 rounded-xl border border-sky-500/30 bg-sky-500/5">
+                    <p className="text-sm text-zinc-100">
+                      <strong className="text-sky-400">Modalidade</strong> · {methodLabel(currentMethod)} → {methodLabel(method)}
+                    </p>
+                    {method === 'delivery' && <p className="text-xs text-zinc-500 mt-0.5">{address.trim()} · recebe: {contact.trim()}</p>}
+                  </div>
+                )}
                 <div className="flex justify-between pt-2 text-sm">
                   <span className="text-zinc-400">Diferença estimada</span>
                   <span className="font-bold text-white">{addTotal - removeTotal >= 0 ? '+ ' : '− '}{brl(Math.abs(addTotal - removeTotal))}</span>
@@ -289,8 +375,8 @@ export function OrderChangeModal({ items, onClose }: OrderChangeModalProps) {
             </Button>
           )}
           {step === 1 ? (
-            <Button disabled={nothing} onClick={() => setStep(2)} className="flex-1 h-12 rounded-xl font-semibold">
-              {nothing ? 'Escolha o que mudar' : `Revisar (${toAdd.length + toRemove.length} ${toAdd.length + toRemove.length === 1 ? 'mudança' : 'mudanças'})`}
+            <Button disabled={nothing || deliveryIncomplete} onClick={() => setStep(2)} className="flex-1 h-12 rounded-xl font-semibold">
+              {nothing ? 'Escolha o que mudar' : deliveryIncomplete ? 'Preencha o endereço e quem recebe' : `Revisar (${changeCount} ${changeCount === 1 ? 'mudança' : 'mudanças'})`}
             </Button>
           ) : (
             <Button disabled={saving} onClick={submit} className="flex-1 h-12 rounded-xl font-semibold">

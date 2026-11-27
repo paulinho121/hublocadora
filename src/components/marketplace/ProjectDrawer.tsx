@@ -44,7 +44,7 @@ const brl = (v: number) =>
 
 export function ProjectDrawer() {
   const {
-    state, removeItem, updateQuantity, setShootDays, setPickupDate, setReturnDate, setProjectName,
+    state, removeItem, updateQuantity, setShootDays, setPickupDate, setReturnDate, setProjectName, setDelivery,
     openDrawer, closeDrawer, clearCart, isInCart, totalDays, estimatedTotal,
   } = useProject();
   const { user } = useAuth();
@@ -71,9 +71,13 @@ export function ProjectDrawer() {
   const [results, setResults]           = useState<BookingResult[] | null>(null);
   // Pedido enviado: popup com "Ver meus pedidos" / "Continuar locando"
   const [placed, setPlaced]             = useState<BookingResult[] | null>(null);
-  const [deliveryMethod, setDeliveryMethod] = useState<'pickup' | 'delivery'>('pickup');
-  const [deliveryAddress, setDeliveryAddress] = useState('');
-  const [deliveryContact, setDeliveryContact] = useState('');
+  // Retirada ou entrega: escolhida no popup ao adicionar o primeiro item (fica no pedido)
+  const deliveryMethod = state.deliveryMethod;
+  const deliveryAddress = state.deliveryAddress;
+  const deliveryContact = state.deliveryContact;
+  const setDeliveryMethod = (m: 'pickup' | 'delivery') => setDelivery(m, deliveryAddress, deliveryContact);
+  const setDeliveryAddress = (v: string) => setDelivery('delivery', v, deliveryContact);
+  const setDeliveryContact = (v: string) => setDelivery('delivery', deliveryAddress, v);
   const [showDetails, setShowDetails] = useState(false);
   const [notes, setNotes] = useState('');
   // Número da ordem de serviço do próprio cliente (vai no pedido e no contrato)
@@ -92,7 +96,7 @@ export function ProjectDrawer() {
       ].filter(Boolean);
       setDeliveryAddress(parts.join(', '));
     }
-  }, [deliveryMethod, company]);
+  }, [deliveryMethod, company]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── check availability whenever items or dates change ──────────────────────
   const checkAvailability = useCallback(async () => {
@@ -152,6 +156,9 @@ export function ProjectDrawer() {
     if (conflicts.length > 0) {
       toast.error(`${conflicts.length} item(ns) indisponível(is) no período selecionado.`);
       return;
+    }
+    if (!deliveryMethod) {
+      toast.error('Escolha se o pedido é retirada ou entrega.'); return;
     }
     if (deliveryMethod === 'delivery' && !deliveryAddress.trim()) {
       toast.error('Informe o endereço de entrega.'); return;

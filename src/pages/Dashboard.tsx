@@ -1199,6 +1199,23 @@ export default function Dashboard() {
                // Alteração do pedido: acréscimos aguardando aprovação e remoções pedidas
                const additions = viewGroup.filter(o => isAddition(o));
                const removals = viewGroup.filter(o => o.status === 'approved' && o.removal_requested_at);
+               // Troca de modalidade pedida (uma por locadora do pedido)
+               const deliveryChanges = [...new Map(viewGroup.filter(o => o.delivery_change).map(o => [o.company_id, o])).values()];
+               const methodLabel = (m?: string) => (m === 'delivery' ? 'Entrega no local' : 'Retirada na locadora');
+               const decideDeliveryChange = async (o: any, approve: boolean) => {
+                 setUpdatingId(`dc-${o.company_id}`);
+                 try {
+                   const { error } = await supabase.rpc('decide_delivery_change', { p_group_key: groupKey, p_company_id: o.company_id, p_approve: approve });
+                   if (error) throw error;
+                   toast.success(approve ? 'Modalidade alterada. O contrato foi refeito para assinatura.' : 'Modalidade mantida.');
+                   queryClient.invalidateQueries({ queryKey: ['bookings'] });
+                   queryClient.invalidateQueries({ queryKey: ['rental-contracts'] });
+                 } catch (e) {
+                   toast.error(friendlyError(e, 'Não foi possível responder.'));
+                 } finally {
+                   setUpdatingId(null);
+                 }
+               };
                const ratifies = viewGroup.some(o => o.status === 'approved' && ['ready', 'shipped'].includes(getDelivery(o)?.status));
                // "Solicitar alteração": enquanto o pedido não está em devolução nem encerrado
                const canRequestChange = lead._direction === 'sent' && !!lead.project_id && orderAcceptsChanges(viewGroup);
@@ -1208,6 +1225,7 @@ export default function Dashboard() {
                  try {
                    for (const o of additions) await handleApproveBooking(o);
                    for (const o of removals) await handleDecideRemoval(o, true);
+                   for (const o of deliveryChanges) await decideDeliveryChange(o, true);
                  } finally {
                    setBulkUpdatingKey(null);
                  }
@@ -1272,7 +1290,7 @@ export default function Dashboard() {
                    </Card>
 
                    {/* Alteração do pedido: o que o cliente pediu e as respostas da locadora */}
-                   {(additions.length > 0 || removals.length > 0) && (
+                   {(additions.length > 0 || removals.length > 0 || deliveryChanges.length > 0) && (
                      <Card className="bg-amber-500/5 border-amber-500/30 rounded-2xl overflow-hidden">
                        <div className="p-5 md:p-6 space-y-4">
                          <div>
@@ -1294,6 +1312,24 @@ export default function Dashboard() {
                                    <Button variant="ghost" size="sm" disabled={updatingId === o.id} onClick={() => handleUpdateStatus(o.id, 'rejected')} className="h-9 text-destructive text-xs font-semibold">Recusar</Button>
                                    <Button size="sm" disabled={updatingId === o.id} onClick={() => handleApproveBooking(o)} className="h-9 bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold rounded-lg px-4">
                                      {updatingId === o.id ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Aprovar'}
+                                   </Button>
+                                 </span>
+                               ) : <span className="text-xs font-semibold text-amber-400">Aguardando</span>}
+                             </div>
+                           ))}
+                           {deliveryChanges.map((o: any) => (
+                             <div key={`dc-${o.company_id}`} className="flex flex-wrap items-center gap-3 p-3 rounded-xl bg-zinc-950/60 border border-zinc-800">
+                               <span className="flex-1 min-w-[160px] text-sm text-zinc-100">
+                                 <strong className="text-sky-400">Modalidade</strong> · {methodLabel(o.delivery_method)} → {methodLabel(o.delivery_change?.method)}
+                                 {o.delivery_change?.method === 'delivery' && (
+                                   <span className="block text-xs text-zinc-500">{o.delivery_change?.address} · recebe: {o.delivery_change?.contact}</span>
+                                 )}
+                               </span>
+                               {role === 'provider' ? (
+                                 <span className="flex gap-2">
+                                   <Button variant="ghost" size="sm" disabled={updatingId === `dc-${o.company_id}`} onClick={() => decideDeliveryChange(o, false)} className="h-9 text-zinc-300 text-xs font-semibold">Manter</Button>
+                                   <Button size="sm" disabled={updatingId === `dc-${o.company_id}`} onClick={() => decideDeliveryChange(o, true)} className="h-9 bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold rounded-lg px-4">
+                                     {updatingId === `dc-${o.company_id}` ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Aceitar'}
                                    </Button>
                                  </span>
                                ) : <span className="text-xs font-semibold text-amber-400">Aguardando</span>}
@@ -1321,7 +1357,7 @@ export default function Dashboard() {
                                ? 'Depois das respostas e da separação dos itens novos, um novo contrato é gerado (ratificação) para as duas partes assinarem.'
                                : 'O contrato sai com a lista final, depois da separação.'}
                            </p>
-                           {role === 'provider' && additions.length + removals.length > 1 && (
+                           {role === 'provider' && additions.length + removals.length + deliveryChanges.length > 1 && (
                              <Button size="sm" disabled={bulkUpdatingKey === groupKey} onClick={approveAllChanges} className="h-10 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500">
                                {bulkUpdatingKey === groupKey ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Aprovar todas'}
                              </Button>

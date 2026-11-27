@@ -73,7 +73,7 @@ const conditionColors: Record<string, string> = {
 function InlineBookingPanel({ equipment }: { equipment: Equipment }) {
   const { id }       = useParams<{ id: string }>();
   const navigate     = useNavigate();
-  const { state: proj, addItem, setSchedule: setProjectSchedule, openDrawer } = useProject();
+  const { state: proj, addToOrder, setSchedule: setProjectSchedule, openDrawer } = useProject();
 
   const today = todayStr();
 
@@ -107,9 +107,10 @@ function InlineBookingPanel({ equipment }: { equipment: Equipment }) {
 
   // Carrinho: o item entra no pedido; o envio às locadoras acontece em "Finalizar pedido".
   // As datas valem para o pedido inteiro.
-  const handleAddToOrder = () => {
+  const handleAddToOrder = async () => {
     if (!canBook) return;
-    addItem(equipment, quantity);
+    // No primeiro item do pedido, pergunta antes: retirada ou entrega
+    if (!(await addToOrder(equipment, quantity))) return;
     setProjectSchedule(schedule);
     setIsAdded(true);
   };

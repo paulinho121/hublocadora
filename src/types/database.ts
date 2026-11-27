@@ -87,6 +87,8 @@ export interface Booking {
     client_os_number?: string | null;
     /** Cliente pediu para remover este item (aguardando a locadora) */
     removal_requested_at?: string | null;
+    /** Troca de modalidade pedida pelo cliente, aguardando a locadora (V56) */
+    delivery_change?: { method: 'pickup' | 'delivery'; address?: string | null; contact?: string | null; requested_at?: string } | null;
     /** Exige contrato assinado pelas duas partes antes da retirada (V46) */
     contract_required?: boolean;
     total_amount: number;

@@ -37,7 +37,7 @@ export function EquipmentCard({
   projectDates = null,
 }: EquipmentCardProps) {
   const navigate = useNavigate();
-  const { addItem, removeItem, isInCart, openDrawer } = useProject();
+  const { addToOrder, removeItem, isInCart, openDrawer } = useProject();
   const inCart = isInCart(item.id);
   const images = item.images ?? [];
   const hasMultiple = images.length > 1;
@@ -74,13 +74,13 @@ export function EquipmentCard({
     navigate(`/equipment/${item.id}`);
   };
 
-  const handleToggleProject = (e: React.MouseEvent) => {
+  const handleToggleProject = async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (inCart) {
       removeItem(item.id);
       toast.info(`${item.name} removido do pedido`);
-    } else {
-      addItem(item);
+    } else if (await addToOrder(item)) {
+      // No primeiro item, addToOrder pergunta antes: retirada ou entrega
       toast.success(`${item.name} adicionado ao pedido!`, {
         action: { label: 'Ver pedido', onClick: openDrawer },
       });
