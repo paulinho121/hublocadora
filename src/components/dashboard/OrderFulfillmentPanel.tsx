@@ -66,7 +66,11 @@ export function OrderFulfillmentPanel({ items, role, companyLabel }: OrderFulfil
   const leadDelivery = getDelivery(lead);
   const delivery = lead?.delivery_method === 'delivery';
   const deliveryIds = live.map(i => getDelivery(i)?.id).filter(Boolean) as string[];
-  const bookingStatus = live.every(i => i.status === 'completed') ? 'completed' : live.some(i => i.status === 'active') ? 'active' : 'approved';
+  // A barra segue a etapa do pedido (o item menos adiantado): com um item novo em
+  // separação, ela não pode mostrar "Entregue" só porque os outros já estão com o cliente
+  const bookingStatus = live.every(i => i.status === 'completed')
+    ? 'completed'
+    : stage === 'confirmed' ? 'active' : 'approved';
 
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ['bookings'] });

@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import {
   X, Minus, Plus, Trash2, Clapperboard, CalendarDays, Package,
   CheckCircle2, Loader2, AlertCircle, FolderOpen, Truck, MapPin,
-  User as UserIcon, ArrowRight, Sparkles, ShoppingBag, Hash,
+  User as UserIcon, ArrowRight, ShoppingBag, Hash,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { format, parseISO, addDays, isBefore, startOfDay } from 'date-fns';
@@ -721,12 +721,6 @@ export function ProjectDrawer() {
                     <div className="flex items-center gap-1.5 text-red-400 bg-red-500/10 px-3 py-1.5 rounded-xl border border-red-500/20">
                       <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                       <span className="text-[11px] font-semibold ">Conflito</span>
-                    </div>
-                  )}
-                  {allOk && !isChecking && (
-                    <div className="flex items-center gap-1.5 text-emerald-400 bg-emerald-500/10 px-3 py-1.5 rounded-xl border border-emerald-500/20">
-                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                      <span className="text-[11px] font-semibold ">Tudo livre</span>
                     </div>
                   )}
                 </div>

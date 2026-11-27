@@ -76,7 +76,7 @@ import { PendingActions, buildPendingActions } from '@/components/dashboard/Pend
 import { OrderChat } from '@/components/dashboard/OrderChat';
 import { OrderFulfillmentPanel, trackingItem } from '@/components/dashboard/OrderFulfillmentPanel';
 import { clearNewOrder } from '@/lib/orderAlerts';
-import { AddItemsModal } from '@/components/dashboard/AddItemsModal';
+import { OrderChangeModal } from '@/components/dashboard/OrderChangeModal';
 import { KeyRound, MessageCircle, FileText as FileTextIcon } from 'lucide-react';
 import { OverviewHero } from '@/components/dashboard/OverviewHero';
 import { QuickShortcuts } from '@/components/dashboard/QuickShortcuts';
@@ -206,9 +206,8 @@ export default function Dashboard() {
   // Aprovação/recusa do pedido inteiro (vários itens do mesmo carrinho)
   const [bulkUpdatingKey, setBulkUpdatingKey] = useState<string | null>(null);
   // Cliente acrescentando itens a um pedido já enviado
-  const [addingToOrder, setAddingToOrder] = useState<any | null>(null);
-  // Cliente pediu "Solicitar alteração" neste pedido (libera acrescentar/remover depois da separação)
-  const [changeOrderKey, setChangeOrderKey] = useState<string | null>(null);
+  // "Solicitar alteração": itens do pedido que o cliente está alterando (abre a janela de 2 passos)
+  const [changeItems, setChangeItems] = useState<any[] | null>(null);
 
   // Booking edit/delete state
   const [editingBooking, setEditingBooking] = useState<any | null>(null);
@@ -1072,35 +1071,16 @@ export default function Dashboard() {
              const isOrderEditable = (items: any[]) => liveItems(items).every(i =>
                ['pending', 'approved'].includes(i.status) && ['pending', 'picking'].includes(getDelivery(i)?.status || 'pending'));
              // Depois da separação, alterações seguem até a devolução começar (o contrato é refeito)
+             // (e não durante o trajeto: com itens "a caminho"/"entregue sem confirmar" o pedido espera)
              const orderAcceptsChanges = (items: any[]) => liveItems(items).every(i =>
-               i.status !== 'completed' && ['not_started', 'cancelled'].includes(getDelivery(i)?.reverse_logistics_status || 'not_started'));
-             const isChanging = (items: any[]) => !!items[0] && changeOrderKey === (items[0].project_id || items[0].id) && orderAcceptsChanges(items);
+               i.status !== 'completed'
+               && !['shipped', 'delivered'].includes(getDelivery(i)?.status)
+               && ['not_started', 'cancelled'].includes(getDelivery(i)?.reverse_logistics_status || 'not_started'));
+             // Item acrescentado depois que o pedido já tinha itens aprovados (faz parte de uma alteração)
+             const isAddition = (o: any) => o.status === 'pending'
+               && groupItemsOf(o).some((i: any) => i.id !== o.id && ['approved', 'active'].includes(i.status));
              const threadKey = (i: any) => `${i.project_id || i.id}:${i.company_id}`;
              const hasUnread = (items: any[]) => items.some(i => unreadThreads?.has(threadKey(i)));
-
-             const handleRemoveItem = async (o: any) => {
-               const pending = o.status === 'pending';
-               const ok = await confirmAction({
-                 title: `Remover ${o.equipment?.name || 'este item'}?`,
-                 description: pending
-                   ? 'O item sai do pedido na hora.'
-                   : 'O item já foi aprovado: a locadora precisa aceitar a remoção. Se o contrato já existir, ele é refeito para as duas partes assinarem de novo.',
-                 confirmLabel: pending ? 'Remover' : 'Pedir remoção',
-                 destructive: true,
-               });
-               if (!ok) return;
-               setUpdatingId(o.id);
-               try {
-                 const { data, error } = await supabase.rpc('request_item_removal', { p_booking_id: o.id });
-                 if (error) throw error;
-                 toast.success(data === 'cancelled' ? 'Item removido do pedido.' : 'Pedido de remoção enviado à locadora.');
-                 queryClient.invalidateQueries({ queryKey: ['bookings'] });
-               } catch (e) {
-                 toast.error(friendlyError(e, 'Não foi possível remover o item.'));
-               } finally {
-                 setUpdatingId(null);
-               }
-             };
 
              const handleDecideRemoval = async (o: any, approve: boolean) => {
                setUpdatingId(o.id);
@@ -1114,22 +1094,6 @@ export default function Dashboard() {
                } finally {
                  setUpdatingId(null);
                }
-             };
-
-             // Cliente: remover item (ou aviso de remoção aguardando a locadora)
-             const renterItemControls = (o: any, items: any[]) => {
-               if (o._direction !== 'sent' || !['pending', 'approved'].includes(o.status)) return null;
-               if (!isOrderEditable(items) && !isChanging(items)) return null;
-               // Já está com o cliente: sai pela devolução
-               if (['delivered', 'confirmed'].includes(getDelivery(o)?.status)) return null;
-               if (o.removal_requested_at) {
-                 return <p className="text-xs font-semibold text-amber-400">Remoção aguardando a locadora</p>;
-               }
-               return (
-                 <Button variant="ghost" size="sm" disabled={updatingId === o.id} onClick={() => handleRemoveItem(o)} className="h-9 px-3 rounded-lg text-xs font-semibold text-zinc-400 hover:text-red-400">
-                   {updatingId === o.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <><Trash2 className="h-3.5 w-3.5 mr-1.5" /> Remover</>}
-                 </Button>
-               );
              };
 
              // Número de controle (OS) do cliente
@@ -1182,18 +1146,6 @@ export default function Dashboard() {
                const fulfillmentId = getFulfillmentId(o);
                const isFulfiller = fulfillmentId === tenantId;
                const isOwner = o.company_id === tenantId;
-               // Locadora: o cliente pediu para remover um item aprovado
-               if (o._direction === 'received' && o.status === 'approved' && o.removal_requested_at) {
-                 return (
-                   <div className="flex flex-wrap items-center justify-end gap-3">
-                     <p className="flex-1 min-w-[180px] text-sm text-amber-400 font-semibold">O cliente pediu para remover este item.</p>
-                     <Button variant="ghost" size="sm" disabled={updatingId === o.id} onClick={() => handleDecideRemoval(o, false)} className="h-10 font-semibold text-xs text-zinc-300">Manter</Button>
-                     <Button size="sm" disabled={updatingId === o.id} onClick={() => handleDecideRemoval(o, true)} className="h-10 bg-red-600 hover:bg-red-500 text-white font-semibold text-xs rounded-lg px-5">
-                       {updatingId === o.id ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Aceitar remoção'}
-                     </Button>
-                   </div>
-                 );
-               }
                if (d?.subrental_status === 'pending' && isFulfiller && !isOwner) {
                  return (
                    <div className="flex flex-wrap items-center justify-end gap-3">
@@ -1205,7 +1157,7 @@ export default function Dashboard() {
                    </div>
                  );
                }
-               if (o._direction === 'received' && o.status === 'pending') {
+               if (o._direction === 'received' && o.status === 'pending' && !isAddition(o)) {
                  return (
                    <div className="flex justify-end gap-3">
                      <Button variant="ghost" size="sm" onClick={() => handleUpdateStatus(o.id, 'rejected')} className="h-10 text-destructive font-semibold text-[11px] hover:bg-destructive/5 ">Recusar</Button>
@@ -1236,16 +1188,25 @@ export default function Dashboard() {
                const groupKey = lead.project_id || lead.id;
                const label = projectLabel(lead);
                const total = viewGroup.reduce((sum, o) => sum + orderAmount(o), 0);
-               const pendingCount = lead._direction === 'received' ? viewGroup.filter(o => o.status === 'pending').length : 0;
+               // Aprovação inicial do pedido (itens acrescentados depois ficam no cartão de alteração)
+               const pendingCount = lead._direction === 'received' ? viewGroup.filter(o => o.status === 'pending' && !isAddition(o)).length : 0;
                const busy = bulkUpdatingKey === groupKey;
                const role = lead._direction === 'sent' ? 'renter' : 'provider';
-               const changing = lead._direction === 'sent' && isChanging(viewGroup);
-               const editable = lead._direction === 'sent' && (isOrderEditable(viewGroup) || changing);
-               // "Solicitar alteração": depois da separação, enquanto o pedido não está em devolução
-               const canRequestChange = lead._direction === 'sent' && !!lead.project_id && !isOrderEditable(viewGroup) && !changing && orderAcceptsChanges(viewGroup);
-               const startChange = () => {
-                 setChangeOrderKey(groupKey);
-                 setTimeout(() => document.getElementById('order-items')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+               // Alteração do pedido: acréscimos aguardando aprovação e remoções pedidas
+               const additions = viewGroup.filter(o => isAddition(o));
+               const removals = viewGroup.filter(o => o.status === 'approved' && o.removal_requested_at);
+               const ratifies = viewGroup.some(o => o.status === 'approved' && ['ready', 'shipped'].includes(getDelivery(o)?.status));
+               // "Solicitar alteração": enquanto o pedido não está em devolução nem encerrado
+               const canRequestChange = lead._direction === 'sent' && !!lead.project_id && orderAcceptsChanges(viewGroup);
+               const openChange = () => setChangeItems(viewGroup);
+               const approveAllChanges = async () => {
+                 setBulkUpdatingKey(groupKey);
+                 try {
+                   for (const o of additions) await handleApproveBooking(o);
+                   for (const o of removals) await handleDecideRemoval(o, true);
+                 } finally {
+                   setBulkUpdatingKey(null);
+                 }
                };
                // Um andamento por locadora (um pedido pode ter itens de mais de uma)
                const byCompany = [...viewGroup.reduce((m: Map<string, any[]>, o: any) => m.set(o.company_id, [...(m.get(o.company_id) || []), o]), new Map<string, any[]>()).values()];
@@ -1306,6 +1267,66 @@ export default function Dashboard() {
                      </div>
                    </Card>
 
+                   {/* Alteração do pedido: o que o cliente pediu e as respostas da locadora */}
+                   {(additions.length > 0 || removals.length > 0) && (
+                     <Card className="bg-amber-500/5 border-amber-500/30 rounded-2xl overflow-hidden">
+                       <div className="p-5 md:p-6 space-y-4">
+                         <div>
+                           <h3 className="text-base font-bold text-white">Alteração do pedido</h3>
+                           <p className="text-sm text-zinc-400 mt-0.5">
+                             {role === 'provider'
+                               ? 'O cliente pediu estas mudanças. Responda cada uma ou aprove todas.'
+                               : 'Você pediu estas mudanças. Aguardando a resposta da locadora.'}
+                           </p>
+                         </div>
+                         <div className="space-y-2">
+                           {additions.map((o: any) => (
+                             <div key={o.id} className="flex flex-wrap items-center gap-3 p-3 rounded-xl bg-zinc-950/60 border border-zinc-800">
+                               <span className="flex-1 min-w-[160px] text-sm text-zinc-100">
+                                 <strong className="text-emerald-400">Entra</strong> · {o.equipment?.name} · {o.quantity || 1} un. · {formatCurrency(orderAmount(o))}
+                               </span>
+                               {role === 'provider' ? (
+                                 <span className="flex gap-2">
+                                   <Button variant="ghost" size="sm" disabled={updatingId === o.id} onClick={() => handleUpdateStatus(o.id, 'rejected')} className="h-9 text-destructive text-xs font-semibold">Recusar</Button>
+                                   <Button size="sm" disabled={updatingId === o.id} onClick={() => handleApproveBooking(o)} className="h-9 bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold rounded-lg px-4">
+                                     {updatingId === o.id ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Aprovar'}
+                                   </Button>
+                                 </span>
+                               ) : <span className="text-xs font-semibold text-amber-400">Aguardando</span>}
+                             </div>
+                           ))}
+                           {removals.map((o: any) => (
+                             <div key={o.id} className="flex flex-wrap items-center gap-3 p-3 rounded-xl bg-zinc-950/60 border border-zinc-800">
+                               <span className="flex-1 min-w-[160px] text-sm text-zinc-100">
+                                 <strong className="text-red-400">Sai</strong> · {o.equipment?.name} · {o.quantity || 1} un.
+                               </span>
+                               {role === 'provider' ? (
+                                 <span className="flex gap-2">
+                                   <Button variant="ghost" size="sm" disabled={updatingId === o.id} onClick={() => handleDecideRemoval(o, false)} className="h-9 text-zinc-300 text-xs font-semibold">Manter</Button>
+                                   <Button size="sm" disabled={updatingId === o.id} onClick={() => handleDecideRemoval(o, true)} className="h-9 bg-red-600 hover:bg-red-500 text-white text-xs font-semibold rounded-lg px-4">
+                                     {updatingId === o.id ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Aceitar'}
+                                   </Button>
+                                 </span>
+                               ) : <span className="text-xs font-semibold text-amber-400">Aguardando</span>}
+                             </div>
+                           ))}
+                         </div>
+                         <div className="flex flex-wrap items-center justify-between gap-3">
+                           <p className="text-xs text-zinc-500 flex-1 min-w-[180px]">
+                             {ratifies
+                               ? 'Depois das respostas e da separação dos itens novos, um novo contrato é gerado (ratificação) para as duas partes assinarem.'
+                               : 'O contrato sai com a lista final, depois da separação.'}
+                           </p>
+                           {role === 'provider' && additions.length + removals.length > 1 && (
+                             <Button size="sm" disabled={bulkUpdatingKey === groupKey} onClick={approveAllChanges} className="h-10 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500">
+                               {bulkUpdatingKey === groupKey ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Aprovar todas'}
+                             </Button>
+                           )}
+                         </div>
+                       </div>
+                     </Card>
+                   )}
+
                    {deliveryCodeCards(viewGroup)}
 
                    <OrderContracts bookings={viewGroup} role={role} />
@@ -1322,7 +1343,7 @@ export default function Dashboard() {
                              title={role === 'renter' ? 'Seu pedido está a caminho' : 'Pedido a caminho do cliente'}
                            />
                          )}
-                         <OrderReturnPanel orders={items} onRequestChange={canRequestChange ? startChange : undefined} />
+                         <OrderReturnPanel orders={items} onRequestChange={canRequestChange ? openChange : undefined} />
                        </div>
                      );
                    })}
@@ -1330,26 +1351,16 @@ export default function Dashboard() {
                    <div id="order-items" className="space-y-3 scroll-mt-24">
                      <div className="flex items-center justify-between gap-3">
                        <h3 className="text-lg font-black uppercase tracking-tighter flex items-center gap-2"><Package className="h-4 w-4 text-primary" /> Equipamentos</h3>
-                       {editable && lead.project_id && (
-                         <Button size="sm" variant="outline" onClick={() => setAddingToOrder(lead)} className="h-10 rounded-xl text-xs font-semibold gap-1.5 border-zinc-800">
-                           <Plus className="h-3.5 w-3.5" /> Acrescentar
+                       {/* Antes da aprovação: aqui. Depois: ao lado de "Prorrogar" (no painel de devolução) */}
+                       {canRequestChange && !viewGroup.some((o: any) => ['approved', 'active', 'completed'].includes(o.status)) && (
+                         <Button size="sm" variant="outline" onClick={openChange} className="h-10 rounded-xl text-xs font-semibold gap-1.5 border-zinc-800">
+                           <Pencil className="h-3.5 w-3.5" /> Solicitar alteração
                          </Button>
                        )}
                      </div>
-                     {changing ? (
-                       <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4 flex flex-col sm:flex-row sm:items-center gap-3">
-                         <p className="flex-1 text-sm text-amber-100">
-                           <strong>Alteração do pedido.</strong> Acrescente ou remova itens. A locadora aprova cada mudança e o contrato é
-                           refeito (ratificação) para as duas partes assinarem de novo.
-                         </p>
-                         <Button size="sm" variant="ghost" onClick={() => setChangeOrderKey(null)} className="h-10 rounded-xl text-xs font-semibold text-zinc-300 shrink-0">
-                           Concluir alteração
-                         </Button>
-                       </div>
-                     ) : editable && <p className="text-sm text-zinc-500 -mt-1">Até a separação você pode acrescentar ou remover itens.</p>}
                      <Card className="bg-zinc-900/30 border-zinc-900 rounded-2xl overflow-hidden divide-y divide-zinc-800/70">
                        {viewGroup.map((o: any) => {
-                         const itemActions = approvalActions(o) || renterItemControls(o, viewGroup);
+                         const itemActions = approvalActions(o);
                          return (
                            <div key={o.id}>
                              <div className="p-4 md:p-5 flex items-center gap-4">
@@ -1364,6 +1375,8 @@ export default function Dashboard() {
                                    {o.quantity || 1} un. · {formatCurrency(orderAmount(o))}
                                    {byCompany.length > 1 && lead._direction === 'sent' ? ` · ${counterpart(o)}` : ''}
                                  </p>
+                                 {isAddition(o) && <p className="text-[11px] font-semibold text-emerald-400">Acréscimo · aguardando aprovação</p>}
+                                 {o.status === 'approved' && o.removal_requested_at && <p className="text-[11px] font-semibold text-red-400">Remoção pedida</p>}
                                </div>
                                {/* Item fora do fluxo (aguardando, recusado ou cancelado) mostra o próprio status */}
                                {!['approved', 'active', 'completed'].includes(o.status) && <div className="shrink-0">{statusBadge(o)}</div>}
@@ -1620,15 +1633,7 @@ export default function Dashboard() {
         loading={deleteMutation.isPending}
       />
 
-      {addingToOrder && (
-        <AddItemsModal
-          lead={addingToOrder}
-          existingEquipmentIds={(bookingsRequested || [])
-            .filter((b: any) => (b.project_id || b.id) === (addingToOrder.project_id || addingToOrder.id) && !['rejected', 'cancelled'].includes(b.status))
-            .map((b: any) => b.equipment_id)}
-          onClose={() => setAddingToOrder(null)}
-        />
-      )}
+      {changeItems && <OrderChangeModal items={changeItems} onClose={() => setChangeItems(null)} />}
 
       <EditBookingModal
         booking={editingBooking}
