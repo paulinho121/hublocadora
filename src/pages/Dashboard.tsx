@@ -146,15 +146,18 @@ export default function Dashboard() {
   // Conversas de pedido com mensagem não lida (chave "pedido:locadora"). Sem a V48 a
   // tabela não existe: a consulta falha e a lista só fica sem o selo.
   const { data: unreadThreads } = useQuery({
-    queryKey: ['order-messages-unread', user?.id],
+    queryKey: ['order-messages-unread', user?.id, tenantId],
     queryFn: async () => {
       const { data, error } = await supabase
         .from('order_messages')
-        .select('group_key, company_id')
+        .select('group_key, company_id, sender_role')
         .is('read_at', null)
         .neq('sender_id', user!.id);
       if (error) return new Set<string>();
-      return new Set((data || []).map((m: any) => `${m.group_key}:${m.company_id}`));
+      // Só conta o que veio do OUTRO lado (mensagem da própria expedição não é "nova")
+      const fromOtherSide = (m: any) => !m.sender_role
+        || (m.company_id === tenantId ? m.sender_role === 'renter' : m.sender_role === 'provider');
+      return new Set((data || []).filter(fromOtherSide).map((m: any) => `${m.group_key}:${m.company_id}`));
     },
     enabled: !!user,
     staleTime: 15_000,

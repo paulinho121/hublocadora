@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { format, parseISO, differenceInCalendarDays } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import {
-  Camera, CheckCircle2, ClipboardCheck, ClipboardList, KeyRound, Loader2, LogOut, PackageCheck,
+  Camera, CheckCircle2, MessageCircle, ClipboardCheck, ClipboardList, KeyRound, Loader2, LogOut, PackageCheck,
   PackageOpen, RefreshCw, RotateCcw, Search, Store, Truck, Volume2, VolumeX,
 } from 'lucide-react';
 
@@ -19,6 +19,8 @@ import { friendlyError } from '@/lib/errors';
 import { ExpeditionAction, ExpeditionItem, orderCode, runExpeditionAction, useExpeditionOrders } from '@/lib/expedition';
 import { playSound, setSoundsEnabled, soundsEnabled } from '@/lib/sounds';
 import { todayStr } from '@/lib/schedule';
+import { supabase } from '@/lib/supabase';
+import { OrderChatSheet } from '@/components/dashboard/OrderChatLauncher';
 
 /**
  * Painel da EXPEDIÇÃO: o funcionário da locadora separa, anota o nº de série,
@@ -94,6 +96,24 @@ export default function Expedition() {
   const [sounds, setSounds] = useState(soundsEnabled());
 
   const groups = useMemo(() => buildGroups(data), [data]);
+
+  // Pedidos com mensagem nova do cliente (o tempo real também atualiza esta lista)
+  const companyId = expedition?.company_id;
+  const { data: unread = new Set<string>() } = useQuery({
+    queryKey: ['order-messages-unread', 'expedition', companyId],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('order_messages')
+        .select('group_key')
+        .eq('company_id', companyId!)
+        .eq('sender_role', 'renter')
+        .is('read_at', null);
+      if (error) return new Set<string>();
+      return new Set((data || []).map((m: any) => m.group_key as string));
+    },
+    enabled: !!companyId,
+    refetchInterval: 15_000,
+  });
   const counts = useMemo(() => {
     const c: Record<Bucket, number> = { separar: 0, enviar: 0, devolucoes: 0, concluidos: 0 };
     for (const g of groups) c[g.bucket]++;
@@ -205,7 +225,7 @@ export default function Expedition() {
             description={query ? 'Tente outro termo de busca.' : 'Quando houver algo aqui, a lista atualiza sozinha.'} />
         ) : (
           <div className="space-y-3">
-            {visible.map(g => <ExpeditionOrderCard key={g.key} group={g} today={today} />)}
+            {visible.map(g => <ExpeditionOrderCard key={g.key} group={g} today={today} unread={unread.has(g.key)} />)}
           </div>
         )}
       </main>
@@ -215,13 +235,14 @@ export default function Expedition() {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-function ExpeditionOrderCard({ group, today }: { group: OrderGroup; today: string }) {
+function ExpeditionOrderCard({ group, today, unread }: { group: OrderGroup; today: string; unread: boolean }) {
   const queryClient = useQueryClient();
   const { lead, live, stage, reverse, bucket } = group;
   const [busy, setBusy] = useState(false);
   const [token, setToken] = useState('');
   const [serials, setSerials] = useState<Record<string, string>>({});
   const [checked, setChecked] = useState<Record<string, boolean>>({});
+  const [chatOpen, setChatOpen] = useState(false);
 
   const delivery = lead.delivery_method === 'delivery';
   const contractOk = live.every(i => !i.contract_required || i.contract_signed);
@@ -291,6 +312,14 @@ function ExpeditionOrderCard({ group, today }: { group: OrderGroup; today: strin
 
   return (
     <article className="rounded-2xl border border-zinc-800 bg-zinc-900/30 overflow-hidden">
+      {chatOpen && (
+        <OrderChatSheet
+          title={`Chat · ${orderCode(group.key)}`}
+          threads={[{ groupKey: group.key, companyId: lead.company_id, name: lead.renter_name, unread }]}
+          onClose={() => setChatOpen(false)}
+          readOnly={bucket === 'concluidos'}
+        />
+      )}
       {/* Cabeçalho do pedido */}
       <div className="p-4 space-y-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -300,9 +329,26 @@ function ExpeditionOrderCard({ group, today }: { group: OrderGroup; today: strin
           )}
           <span className={`text-xs font-semibold ml-auto ${status.tone}`}>{status.text}</span>
         </div>
-        <div>
-          <p className="text-base font-semibold text-white leading-snug">{lead.renter_name}</p>
-          {lead.project_name && <p className="text-xs text-zinc-500">{lead.project_name}</p>}
+        <div className="flex items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="text-base font-semibold text-white leading-snug">{lead.renter_name}</p>
+            {lead.project_name && <p className="text-xs text-zinc-500">{lead.project_name}</p>}
+          </div>
+          {/* Chat com o cliente: sai em nome da locadora, com o nome de quem escreveu */}
+          <button onClick={() => setChatOpen(true)}
+            aria-label={unread ? 'Abrir o chat com o cliente: mensagem nova' : 'Abrir o chat com o cliente'}
+            className={`relative shrink-0 h-10 px-3 rounded-xl border flex items-center gap-1.5 text-xs font-semibold transition-colors ${
+              unread ? 'border-amber-400/50 bg-amber-400/10 text-amber-200' : 'border-zinc-800 text-zinc-300 hover:border-zinc-700 hover:text-white'
+            }`}>
+            <MessageCircle className="h-4 w-4" />
+            {unread ? 'Mensagem nova' : 'Chat'}
+            {unread && (
+              <span className="absolute -top-1 -right-1 flex h-3 w-3" aria-hidden>
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
+                <span className="relative inline-flex h-3 w-3 rounded-full bg-amber-400" />
+              </span>
+            )}
+          </button>
         </div>
         <div className="flex flex-col gap-1 text-sm text-zinc-300">
           <p className="flex items-start gap-2">

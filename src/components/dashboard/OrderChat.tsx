@@ -20,6 +20,10 @@ interface OrderMessage {
   body: string;
   created_at: string;
   read_at: string | null;
+  /** Lado de quem escreveu (V58) */
+  sender_role?: 'renter' | 'provider' | null;
+  /** Ex.: "João (Expedição)" (V58) */
+  sender_label?: string | null;
 }
 
 interface OrderChatProps {
@@ -27,6 +31,8 @@ interface OrderChatProps {
   companyId: string;
   /** Com quem a pessoa está falando (nome da locadora ou do cliente) */
   counterpartName: string;
+  /** Pedido encerrado: só leitura */
+  readOnly?: boolean;
 }
 
 const timeLabel = (iso: string) => {
@@ -37,7 +43,7 @@ const timeLabel = (iso: string) => {
   return sameDay ? hh : `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')} ${hh}`;
 };
 
-export function OrderChat({ groupKey, companyId, counterpartName }: OrderChatProps) {
+export function OrderChat({ groupKey, companyId, counterpartName, readOnly = false }: OrderChatProps) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const [text, setText] = useState('');
@@ -59,6 +65,19 @@ export function OrderChat({ groupKey, companyId, counterpartName }: OrderChatPro
     },
   });
 
+  // Meu lado na conversa: a locadora e a expedição ficam do mesmo lado
+  const { data: myRole } = useQuery({
+    queryKey: ['order-chat-role', groupKey, companyId],
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc('order_chat_role', { p_group_key: groupKey, p_company_id: companyId });
+      if (error) return null;
+      return (data as 'renter' | 'provider' | null) || null;
+    },
+    staleTime: 5 * 60_000,
+  });
+  const isMine = (m: OrderMessage) =>
+    m.sender_id === user?.id || (!!myRole && !!m.sender_role && m.sender_role === myRole);
+
   // Mensagens novas chegam na hora
   useEffect(() => {
     const channel = supabase
@@ -71,7 +90,7 @@ export function OrderChat({ groupKey, companyId, counterpartName }: OrderChatPro
   }, [groupKey, companyId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Abriu a conversa (ou chegou mensagem): marca como lidas e rola para o fim
-  const unreadFromOther = messages.some(m => m.sender_id !== user?.id && !m.read_at);
+  const unreadFromOther = messages.some(m => !isMine(m) && !m.read_at);
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
     if (unreadFromOther) {
@@ -113,10 +132,13 @@ export function OrderChat({ groupKey, companyId, counterpartName }: OrderChatPro
           <p className="text-sm text-zinc-500 text-center py-6">Nenhuma mensagem ainda. Tire dúvidas sobre o pedido por aqui.</p>
         ) : (
           messages.map(m => {
-            const mine = m.sender_id === user?.id;
+            const mine = isMine(m);
+            // Quem escreveu, quando não fui eu: "João (Expedição)"
+            const who = m.sender_id !== user?.id ? m.sender_label : null;
             return (
               <div key={m.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
                 <div className={`max-w-[80%] rounded-2xl px-3.5 py-2 ${mine ? 'bg-primary text-white rounded-br-md' : 'bg-zinc-800/80 text-zinc-100 rounded-bl-md'}`}>
+                  {who && <p className={`text-[11px] font-semibold mb-0.5 ${mine ? 'text-white/80' : 'text-zinc-400'}`}>{who}</p>}
                   <p className="text-sm whitespace-pre-wrap break-words">{m.body}</p>
                   <p className={`text-[10px] mt-0.5 text-right ${mine ? 'text-white/70' : 'text-zinc-500'}`}>
                     {timeLabel(m.created_at)}{mine && m.read_at ? ' · lida' : ''}
@@ -128,6 +150,9 @@ export function OrderChat({ groupKey, companyId, counterpartName }: OrderChatPro
         )}
       </div>
 
+      {readOnly ? (
+        <p className="p-3 border-t border-zinc-800 text-xs text-zinc-500 text-center">Pedido encerrado: a conversa fica só para leitura.</p>
+      ) : (
       <form
         onSubmit={e => { e.preventDefault(); send(); }}
         className="flex items-end gap-2 p-3 border-t border-zinc-800"
@@ -151,6 +176,7 @@ export function OrderChat({ groupKey, companyId, counterpartName }: OrderChatPro
           {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
         </button>
       </form>
+      )}
     </section>
   );
 }

@@ -1,7 +1,8 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/contexts/AuthContext';
+import { useTenant } from '@/contexts/TenantContext';
 import { playSound, unlockAudioOnFirstGesture, SoundKind } from '@/lib/sounds';
 
 /**
@@ -38,6 +39,10 @@ const SUCCESS_STATUSES = new Set(['delivered', 'confirmed', 'completed', 'signed
 
 export function RealtimeSync() {
   const { user } = useAuth();
+  const { tenantId, expedition } = useTenant();
+  // Locadora em que a pessoa trabalha (dona ou expedição): mensagem do próprio lado não toca
+  const myCompanyRef = useRef<string | null>(null);
+  myCompanyRef.current = tenantId || expedition?.company_id || null;
   const queryClient = useQueryClient();
 
   useEffect(() => {
@@ -84,7 +89,9 @@ export function RealtimeSync() {
     const soundFor = (table: string, payload: any): SoundKind | null => {
       const row = payload.new || {};
       if (table === 'order_messages') {
-        return payload.eventType === 'INSERT' && row.sender_id !== user.id ? 'message' : null;
+        if (payload.eventType !== 'INSERT' || row.sender_id === user.id) return null;
+        if (row.sender_role === 'provider' && row.company_id === myCompanyRef.current) return null;
+        return 'message';
       }
       if (table === 'bookings' && payload.eventType === 'INSERT') return 'order';
       if (table === 'booking_extensions') return payload.eventType === 'INSERT' || payload.eventType === 'UPDATE' ? 'status' : null;

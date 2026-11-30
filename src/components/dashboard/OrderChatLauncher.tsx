@@ -20,18 +20,9 @@ export interface ChatThread {
 
 export function OrderChatLauncher({ threads }: { threads: ChatThread[] }) {
   const [open, setOpen] = useState(false);
-  const [active, setActive] = useState(0);
   const anyUnread = threads.some(t => t.unread);
-  const thread = threads[Math.min(active, threads.length - 1)];
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [open]);
-
-  if (threads.length === 0 || !thread) return null;
+  if (threads.length === 0) return null;
 
   return createPortal(
     <>
@@ -53,15 +44,38 @@ export function OrderChatLauncher({ threads }: { threads: ChatThread[] }) {
         </button>
       )}
 
-      {/* Conversa: de baixo para cima no celular, na lateral no computador */}
-      {open && (
+      {open && <OrderChatSheet threads={threads} onClose={() => setOpen(false)} />}
+    </>,
+    document.body,
+  );
+}
+
+/** Conversa: de baixo para cima no celular, na lateral no computador */
+export function OrderChatSheet({ threads, onClose, title = 'Chat do pedido', readOnly = false }: {
+  threads: ChatThread[];
+  onClose: () => void;
+  title?: string;
+  readOnly?: boolean;
+}) {
+  const [active, setActive] = useState(0);
+  const thread = threads[Math.min(active, threads.length - 1)];
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  if (!thread) return null;
+
+  return createPortal(
         <div className="fixed inset-0 z-[160]" role="dialog" aria-modal="true" aria-label="Chat do pedido">
-          <div className="absolute inset-0 bg-black/50 backdrop-blur-[2px]" onClick={() => setOpen(false)} />
+          <div className="absolute inset-0 bg-black/50 backdrop-blur-[2px]" onClick={() => onClose()} />
           <div className="absolute inset-x-0 bottom-0 md:inset-x-auto md:right-6 md:bottom-6 md:w-[420px] max-h-[85vh] flex flex-col bg-zinc-950 border border-zinc-800 rounded-t-3xl md:rounded-3xl shadow-2xl animate-in slide-in-from-bottom-4 fade-in duration-200"
             style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
             <div className="flex items-center justify-between gap-3 px-4 pt-4 pb-2">
-              <p className="text-base font-bold text-white">Chat do pedido</p>
-              <button onClick={() => setOpen(false)} aria-label="Fechar o chat" className="h-10 w-10 -mr-2 rounded-xl flex items-center justify-center text-zinc-500 hover:text-white">
+              <p className="text-base font-bold text-white">{title}</p>
+              <button onClick={() => onClose()} aria-label="Fechar o chat" className="h-10 w-10 -mr-2 rounded-xl flex items-center justify-center text-zinc-500 hover:text-white">
                 <X className="h-5 w-5" />
               </button>
             </div>
@@ -80,12 +94,10 @@ export function OrderChatLauncher({ threads }: { threads: ChatThread[] }) {
               </div>
             )}
             <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3">
-              <OrderChat key={`${thread.groupKey}:${thread.companyId}`} groupKey={thread.groupKey} companyId={thread.companyId} counterpartName={thread.name} />
+              <OrderChat key={`${thread.groupKey}:${thread.companyId}`} groupKey={thread.groupKey} companyId={thread.companyId} counterpartName={thread.name} readOnly={readOnly} />
             </div>
           </div>
-        </div>
-      )}
-    </>,
+        </div>,
     document.body,
   );
 }
