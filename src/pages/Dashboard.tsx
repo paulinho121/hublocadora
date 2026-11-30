@@ -73,7 +73,7 @@ import { EditBookingModal } from '@/components/dashboard/EditBookingModal';
 import { InventoryStatusReport } from '@/components/dashboard/InventoryStatusReport';
 import { InternalTransfersSection } from '@/components/dashboard/InternalTransfersSection';
 import { PendingActions, buildPendingActions } from '@/components/dashboard/PendingActions';
-import { OrderChat } from '@/components/dashboard/OrderChat';
+import { OrderChatLauncher } from '@/components/dashboard/OrderChatLauncher';
 import { VerifiedBadge } from '@/components/ui/verified-badge';
 import { OrderFulfillmentPanel, trackingItem } from '@/components/dashboard/OrderFulfillmentPanel';
 import { clearNewOrder } from '@/lib/orderAlerts';
@@ -260,11 +260,7 @@ export default function Dashboard() {
       }, (payload) => {
         console.log('Nova Reserva Recebida Real-Time:', payload);
         
-        // 1. Toca o "Plim" corporativo (iFood Bell)
-        try {
-           const audio = new Audio('https://cdn.pixabay.com/download/audio/2021/08/04/audio_0625c1539c.mp3?filename=success-1-6297.mp3'); 
-           audio.play().catch(e => console.log('Audio autoplay blocked', e));
-        } catch(e) {}
+        // O som de pedido novo toca pelo RealtimeSync (lib/sounds)
         
         // 2. Avisa React Query para atualizar tela na hora
         queryClient.invalidateQueries({ queryKey: ['bookings'] });
@@ -297,10 +293,6 @@ export default function Dashboard() {
         ) {
           console.log('Novo Pedido Atribuído para Sublocação:', payload);
           
-          try {
-             const audio = new Audio('https://cdn.pixabay.com/download/audio/2021/08/04/audio_0625c1539c.mp3?filename=success-1-6297.mp3'); 
-             audio.play().catch(e => console.log('Audio autoplay blocked', e));
-          } catch(e) {}
 
           queryClient.invalidateQueries({ queryKey: ['bookings'] });
           queryClient.invalidateQueries({ queryKey: ['deliveries'] });
@@ -1131,18 +1123,6 @@ export default function Dashboard() {
                ));
              };
 
-             // Uma conversa por locadora do pedido
-             const orderChats = (items: any[]) => {
-               const seen = new Set<string>();
-               return items.filter(i => {
-                 const k = threadKey(i);
-                 if (seen.has(k)) return false;
-                 seen.add(k);
-                 return true;
-               }).map(i => (
-                 <OrderChat key={threadKey(i)} groupKey={i.project_id || i.id} companyId={i.company_id} counterpartName={counterpart(i)} />
-               ));
-             };
 
              // Ações rápidas de aprovação (locadora) e aceite de sub-locação
              const approvalActions = (o: any) => {
@@ -1438,8 +1418,15 @@ export default function Dashboard() {
                      </Card>
                    </div>
 
-                   {/* Conversa com a locadora (ou com o cliente) durante o pedido */}
-                   {orderChats(viewGroup)}
+                   {/* Chat do pedido: botão flutuante no canto, com aviso de mensagem nova */}
+                   <OrderChatLauncher
+                     threads={[...new Map(viewGroup.map((i: any) => [threadKey(i), i])).values()].map((i: any) => ({
+                       groupKey: i.project_id || i.id,
+                       companyId: i.company_id,
+                       name: counterpart(i),
+                       unread: hasUnread([i]),
+                     }))}
+                   />
                  </div>
                );
              }

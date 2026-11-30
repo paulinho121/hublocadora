@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, Info, Package, DollarSign, X, Check, Trash2, Clock, ShieldCheck, Truck, CreditCard } from 'lucide-react';
+import { Bell, Info, Package, DollarSign, X, Check, Trash2, Clock, ShieldCheck, Truck, CreditCard, Volume2, VolumeX } from 'lucide-react';
+import { soundsEnabled, setSoundsEnabled, onSoundsChange } from '@/lib/sounds';
 import { useAuth } from '@/contexts/AuthContext';
 import { NotificationService } from '@/services/NotificationService';
 import { Notification } from '@/types/database';
@@ -17,6 +18,9 @@ export function NotificationCenter({ onBrand = false }: { onBrand?: boolean } = 
     const containerRef = useRef<HTMLDivElement>(null);
     // O painel é desenhado no body (portal): fica por cima de tudo, fora da camada da barra lateral
     const panelRef = useRef<HTMLDivElement>(null);
+    // Sons de mudança de etapa/mensagem (lib/sounds): liga/desliga por aqui
+    const [soundOn, setSoundOn] = useState(soundsEnabled);
+    useEffect(() => onSoundsChange(() => setSoundOn(soundsEnabled())), []);
     const buttonRef = useRef<HTMLButtonElement>(null);
     const [panelStyle, setPanelStyle] = useState<React.CSSProperties>({});
 
@@ -150,6 +154,18 @@ export function NotificationCenter({ onBrand = false }: { onBrand?: boolean } = 
                                 <h4 className="text-[11px] font-semibold text-white">Central de Alertas</h4>
                                 <p className="text-[11px] font-bold text-zinc-500 ">Você tem {unreadCount} mensagens não lidas</p>
                              </div>
+                             <div className="flex items-center gap-3">
+                             <button
+                                onClick={() => setSoundsEnabled(!soundOn)}
+                                aria-pressed={soundOn}
+                                aria-label={soundOn ? 'Desligar os sons' : 'Ligar os sons'}
+                                title={soundOn ? 'Sons ligados' : 'Sons desligados'}
+                                className={cn("h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-[11px] font-semibold border transition-colors",
+                                    soundOn ? "border-primary/30 text-primary bg-primary/5" : "border-zinc-800 text-zinc-500")}
+                             >
+                                {soundOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                                {soundOn ? 'Sons' : 'Mudo'}
+                             </button>
                              {unreadCount > 0 && (
                                 <button 
                                     onClick={handleMarkAllAsRead}
@@ -158,6 +174,7 @@ export function NotificationCenter({ onBrand = false }: { onBrand?: boolean } = 
                                     Ler Tudo
                                 </button>
                              )}
+                             </div>
                         </header>
 
                         <div className="max-h-[450px] overflow-y-auto custom-scrollbar">

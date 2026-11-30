@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/contexts/AuthContext';
+import { playSound, unlockAudioOnFirstGesture, SoundKind } from '@/lib/sounds';
 
 /**
  * Mantém pedidos, entregas e prorrogações em tempo real para todo usuário logado.
@@ -12,6 +13,10 @@ import { useAuth } from '@/contexts/AuthContext';
  * um pedido cria a entrega) viram uma só atualização.
  *
  * Requer as tabelas na publicação supabase_realtime (V43; contratos na V46).
+ *
+ * Também toca um som (dos dois lados) quando o pedido muda de etapa, chega pedido
+ * novo, mensagem ou o contrato muda. Só a ETAPA conta: atualizações de GPS do
+ * motorista não tocam nada.
  */
 
 const KEYS_BY_TABLE: Record<string, string[]> = {
@@ -27,6 +32,9 @@ const KEYS_BY_TABLE: Record<string, string[]> = {
 };
 
 const BATCH_MS = 300;
+
+// Etapas que soam como "deu certo" (o resto é só "mudou de etapa")
+const SUCCESS_STATUSES = new Set(['delivered', 'confirmed', 'completed', 'signed']);
 
 export function RealtimeSync() {
   const { user } = useAuth();
@@ -47,9 +55,53 @@ export function RealtimeSync() {
       }, BATCH_MS);
     };
 
+    unlockAudioOnFirstGesture();
+
+    // Etapa anterior de cada linha: o que já está na tela (cache) ou o último evento visto
+    const seen = new Map<string, string>();
+    const cachedStatus = (table: string, id: string): string | undefined => {
+      if (seen.has(`${table}:${id}`)) return seen.get(`${table}:${id}`);
+      if (table === 'rental_contracts') {
+        for (const [, data] of queryClient.getQueriesData<any[]>({ queryKey: ['rental-contracts'] })) {
+          const hit = Array.isArray(data) ? data.find(c => c?.id === id) : undefined;
+          if (hit) return hit.status;
+        }
+        return undefined;
+      }
+      for (const [, data] of queryClient.getQueriesData<any[]>({ queryKey: ['bookings'] })) {
+        if (!Array.isArray(data)) continue;
+        for (const b of data) {
+          if (table === 'bookings' && b?.id === id) return b.status;
+          if (table === 'deliveries') {
+            const d = (Array.isArray(b?.delivery) ? b.delivery : [b?.delivery]).find((x: any) => x?.id === id);
+            if (d) return d.status;
+          }
+        }
+      }
+      return undefined;
+    };
+
+    const soundFor = (table: string, payload: any): SoundKind | null => {
+      const row = payload.new || {};
+      if (table === 'order_messages') {
+        return payload.eventType === 'INSERT' && row.sender_id !== user.id ? 'message' : null;
+      }
+      if (table === 'bookings' && payload.eventType === 'INSERT') return 'order';
+      if (table === 'booking_extensions') return payload.eventType === 'INSERT' || payload.eventType === 'UPDATE' ? 'status' : null;
+      if (!['bookings', 'deliveries', 'rental_contracts'].includes(table) || payload.eventType !== 'UPDATE' || !row.id || !row.status) return null;
+      const before = payload.old?.status ?? cachedStatus(table, row.id);
+      seen.set(`${table}:${row.id}`, row.status);
+      if (!before || before === row.status) return null;
+      return SUCCESS_STATUSES.has(row.status) ? 'success' : 'status';
+    };
+
     let channel = supabase.channel(`realtime-sync-${user.id}`);
     for (const table of Object.keys(KEYS_BY_TABLE)) {
-      channel = channel.on('postgres_changes', { event: '*', schema: 'public', table }, () => schedule(table));
+      channel = channel.on('postgres_changes', { event: '*', schema: 'public', table }, (payload: any) => {
+        const sound = soundFor(table, payload);
+        if (sound) playSound(sound);
+        schedule(table);
+      });
     }
     channel.subscribe();
 
