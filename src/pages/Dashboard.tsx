@@ -69,6 +69,7 @@ import { OrderHistoryTab } from '@/components/dashboard/OrderHistoryTab';
 import { ReportsTab } from '@/components/dashboard/ReportsTab';
 import { ProjectsTab } from '@/components/dashboard/ProjectsTab';
 import { CompanyProfileSettings } from '@/components/dashboard/CompanyProfileSettings';
+import { ExpeditionTeamSettings } from '@/components/dashboard/ExpeditionTeamSettings';
 import { EditBookingModal } from '@/components/dashboard/EditBookingModal';
 import { InventoryStatusReport } from '@/components/dashboard/InventoryStatusReport';
 import { InternalTransfersSection } from '@/components/dashboard/InternalTransfersSection';
@@ -1601,6 +1602,7 @@ export default function Dashboard() {
                 {company && (
                   <div className="space-y-12">
                     <CompanyProfileSettings />
+                    <ExpeditionTeamSettings companyId={company.id} />
                     <FinancialSettings 
                       companyId={company.id} 
                       initialConfig={(company as any).financial_config} 

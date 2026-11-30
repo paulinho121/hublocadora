@@ -1,4 +1,4 @@
-import { BrowserRouter as Router, Routes, Route, Link, useLocation, useNavigate, NavLink } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Link, useLocation, useNavigate, NavLink, Navigate } from 'react-router-dom';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { LogOut, Settings, ShoppingBag, Package, CalendarDays, History, FileText, Heart, FolderOpen, Clapperboard, Globe, X, ArrowLeftRight, Home, Menu } from 'lucide-react';
 import { Loader2 } from 'lucide-react';
@@ -38,6 +38,7 @@ const Dashboard = lazy(() => import('@/pages/Dashboard'));
 const Admin = lazy(() => import('@/pages/Admin'));
 const Docs = lazy(() => import('@/pages/Docs'));
 const AcceptInvite = lazy(() => import('@/pages/AcceptInvite'));
+const Expedition = lazy(() => import('@/pages/Expedition'));
 
 import { AIAssistant } from '@/components/ai/AIAssistant';
 import { Footer } from '@/components/layout/Footer';
@@ -314,9 +315,31 @@ function BottomNav() {
 }
 
 
+// Expedição: só abre o próprio painel (e as páginas de conta/termos)
+const EXPEDITION_ALLOWED = ['/expedicao', '/reset-password', '/privacy', '/terms'];
+
+/** /expedicao só para quem é da expedição; os outros voltam ao painel */
+function ExpeditionRoute() {
+  const { user, loading } = useAuth();
+  const { expedition, isLoading } = useTenant();
+  if (loading || isLoading) return <PageLoader />;
+  if (!user) return <Navigate to="/login" replace />;
+  if (!expedition) return <Navigate to="/dashboard" replace />;
+  return <Expedition />;
+}
+
 function MainLayout() {
   const location = useLocation();
-  const isAuthPage = location.pathname === '/login' || location.pathname === '/register' || location.pathname.startsWith('/invite/') || location.pathname === '/reset-password';
+  const { expedition, isLoading: tenantLoading } = useTenant();
+  const isExpedition = !!expedition;
+  const isAuthPage = location.pathname === '/login' || location.pathname === '/register' || location.pathname.startsWith('/invite/') || location.pathname === '/reset-password'
+    // O painel da expedição tem o próprio topo, sem a navegação do marketplace
+    || location.pathname === '/expedicao' || isExpedition;
+
+  // Funcionário da expedição não navega pelo resto do app
+  if (isExpedition && !tenantLoading && !EXPEDITION_ALLOWED.includes(location.pathname)) {
+    return <Navigate to="/expedicao" replace />;
+  }
 
   // overflow-x-clip (e não hidden): hidden cria um contêiner de rolagem e quebra o sticky do Navbar
   return (
@@ -341,6 +364,7 @@ function MainLayout() {
             <Route path="/reset-password" element={<ResetPassword />} />
             <Route path="/privacy" element={<PrivacyPolicy />} />
             <Route path="/terms" element={<TermsOfUse />} />
+            <Route path="/expedicao" element={<ExpeditionRoute />} />
             <Route
               path="/dashboard"
               element={
@@ -365,7 +389,7 @@ function MainLayout() {
       </ErrorBoundary>
       {!isAuthPage && <Footer />}
       {!isAuthPage && <BottomNav />}
-      {!isAuthPage && <PWAInstallBanner />}
+      {(!isAuthPage || isExpedition) && <PWAInstallBanner />}
       {/* <AIAssistant /> */}
       <CookieConsent />
     </div>

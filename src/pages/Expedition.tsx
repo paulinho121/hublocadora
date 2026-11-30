@@ -1,0 +1,449 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import { format, parseISO, differenceInCalendarDays } from 'date-fns';
+import { ptBR } from 'date-fns/locale';
+import {
+  Camera, CheckCircle2, ClipboardCheck, ClipboardList, KeyRound, Loader2, LogOut, PackageCheck,
+  PackageOpen, RefreshCw, RotateCcw, Search, Store, Truck, Volume2, VolumeX,
+} from 'lucide-react';
+
+import { Button } from '@/components/ui/button';
+import CineHubLogo from '@/components/ui/cinehub-logo';
+import { EmptyState } from '@/components/ui/empty-state';
+import { confirmAction } from '@/components/ui/confirm-dialog';
+import { ThemeToggle } from '@/components/ui/theme-toggle';
+import { useAuth } from '@/contexts/AuthContext';
+import { useTenant } from '@/contexts/TenantContext';
+import { friendlyError } from '@/lib/errors';
+import { ExpeditionAction, ExpeditionItem, orderCode, runExpeditionAction, useExpeditionOrders } from '@/lib/expedition';
+import { playSound, setSoundsEnabled, soundsEnabled } from '@/lib/sounds';
+import { todayStr } from '@/lib/schedule';
+
+/**
+ * Painel da EXPEDIÇÃO: o funcionário da locadora separa, anota o nº de série,
+ * envia/entrega com o código do cliente e recebe as devoluções. Sem valores.
+ */
+
+const STAGES = ['pending', 'picking', 'ready', 'shipped', 'delivered', 'confirmed'] as const;
+type Stage = typeof STAGES[number];
+const RETURN_ORDER = ['returned', 'collecting', 'in_transit', 'requested', 'not_started', 'cancelled', 'completed'];
+
+type Bucket = 'separar' | 'enviar' | 'devolucoes' | 'concluidos';
+
+interface OrderGroup {
+  key: string;
+  items: ExpeditionItem[];
+  /** Itens que ainda andam (aprovados ou com o cliente) */
+  live: ExpeditionItem[];
+  stage: Stage | null;
+  reverse: string;
+  bucket: Bucket;
+  lead: ExpeditionItem;
+}
+
+const dDate = (s?: string | null) => (s ? format(parseISO(s), "dd/MM (EEE)", { locale: ptBR }) : '—');
+
+function buildGroups(items: ExpeditionItem[]): OrderGroup[] {
+  const map = new Map<string, ExpeditionItem[]>();
+  for (const i of items) {
+    if (!map.has(i.group_key)) map.set(i.group_key, []);
+    map.get(i.group_key)!.push(i);
+  }
+  return [...map.entries()].map(([key, list]) => {
+    const live = list.filter(i => i.status === 'approved' || i.status === 'active');
+    let stage: Stage | null = null;
+    if (live.length) {
+      let min = STAGES.length - 1;
+      for (const i of live) {
+        const idx = STAGES.indexOf((i.delivery?.status || 'pending') as Stage);
+        min = Math.min(min, idx < 0 ? 0 : idx);
+      }
+      stage = STAGES[min];
+    }
+    // Devolução: a etapa mais "urgente" entre os itens com o cliente
+    const active = live.filter(i => i.status === 'active');
+    const reverse = active
+      .map(i => i.delivery?.reverse_logistics_status || 'not_started')
+      .sort((a, b) => RETURN_ORDER.indexOf(a) - RETURN_ORDER.indexOf(b))[0] || 'not_started';
+
+    let bucket: Bucket;
+    if (!stage) bucket = 'concluidos';
+    else if (stage === 'pending' || stage === 'picking') bucket = 'separar';
+    else if (stage === 'ready' || stage === 'shipped' || stage === 'delivered') bucket = 'enviar';
+    else bucket = 'devolucoes';
+
+    const lead = [...list].sort((a, b) => a.created_at.localeCompare(b.created_at))[0];
+    return { key, items: list, live, stage, reverse, bucket, lead };
+  });
+}
+
+const TABS: { id: Bucket; label: string; icon: typeof ClipboardList; empty: string }[] = [
+  { id: 'separar', label: 'Separar', icon: ClipboardList, empty: 'Nenhum pedido para separar agora.' },
+  { id: 'enviar', label: 'Enviar', icon: Truck, empty: 'Nenhum pedido esperando envio ou retirada.' },
+  { id: 'devolucoes', label: 'Devoluções', icon: RotateCcw, empty: 'Nenhum equipamento com cliente.' },
+  { id: 'concluidos', label: 'Concluídos', icon: CheckCircle2, empty: 'Nada encerrado nos últimos 7 dias.' },
+];
+
+export default function Expedition() {
+  const { expedition } = useTenant();
+  const { signOut } = useAuth();
+  const { data = [], isLoading, isFetching, refetch, error } = useExpeditionOrders(!!expedition);
+  const [tab, setTab] = useState<Bucket>('separar');
+  const [query, setQuery] = useState('');
+  const [sounds, setSounds] = useState(soundsEnabled());
+
+  const groups = useMemo(() => buildGroups(data), [data]);
+  const counts = useMemo(() => {
+    const c: Record<Bucket, number> = { separar: 0, enviar: 0, devolucoes: 0, concluidos: 0 };
+    for (const g of groups) c[g.bucket]++;
+    return c;
+  }, [groups]);
+
+  const today = todayStr();
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return groups
+      .filter(g => g.bucket === tab)
+      .filter(g => !q || [
+        orderCode(g.key), g.lead.client_os_number, g.lead.renter_name, g.lead.project_name,
+        ...g.items.map(i => i.equipment?.name), ...g.items.map(i => i.delivery?.serial_number),
+      ].some(v => v && String(v).toLowerCase().includes(q)))
+      .sort((a, b) => {
+        if (tab === 'devolucoes') {
+          // Devolução pedida / recebida primeiro, depois quem devolve antes
+          const r = RETURN_ORDER.indexOf(a.reverse) - RETURN_ORDER.indexOf(b.reverse);
+          return r !== 0 ? r : a.lead.end_date.localeCompare(b.lead.end_date);
+        }
+        if (tab === 'concluidos') return b.lead.end_date.localeCompare(a.lead.end_date);
+        return a.lead.start_date.localeCompare(b.lead.start_date);
+      });
+  }, [groups, tab, query]);
+
+  // Som quando chega pedido novo para separar (a lista atualiza a cada 15s)
+  const seen = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (isLoading) return;
+    const now = new Set(groups.filter(g => g.stage === 'pending').map(g => g.key));
+    if (seen.current && [...now].some(k => !seen.current!.has(k))) {
+      playSound('order');
+      toast.info('Pedido novo para separar.');
+    }
+    seen.current = now;
+  }, [groups, isLoading]);
+
+  const toggleSounds = () => {
+    const next = !sounds;
+    setSoundsEnabled(next);
+    setSounds(next);
+  };
+
+  return (
+    <div className="min-h-screen bg-background">
+      {/* Topo */}
+      <header className="sticky top-0 z-40 bg-background/95 backdrop-blur border-b border-zinc-800/60" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
+        <div className="max-w-5xl mx-auto px-4 h-16 flex items-center gap-3">
+          <CineHubLogo className="text-xl shrink-0" />
+          <div className="min-w-0 flex-1 border-l border-zinc-800 pl-3">
+            <p className="text-sm font-bold text-white leading-tight">Expedição</p>
+            <p className="text-xs text-zinc-500 truncate leading-tight">{expedition?.company_name}</p>
+          </div>
+          <button onClick={toggleSounds} aria-label={sounds ? 'Desligar sons' : 'Ligar sons'} title={sounds ? 'Sons ligados' : 'Sons desligados'}
+            className="h-10 w-10 rounded-xl flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-900">
+            {sounds ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
+          </button>
+          <ThemeToggle />
+          <button onClick={() => signOut()} aria-label="Sair" title="Sair"
+            className="h-10 px-3 rounded-xl flex items-center gap-2 text-sm font-semibold text-zinc-400 hover:text-white hover:bg-zinc-900">
+            <LogOut className="h-4 w-4" /> <span className="hidden sm:inline">Sair</span>
+          </button>
+        </div>
+      </header>
+
+      <main className="max-w-5xl mx-auto px-4 py-5 space-y-4 pb-[calc(env(safe-area-inset-bottom)+24px)]">
+        <div>
+          <h1 className="text-2xl font-bold text-white">Olá{expedition?.full_name ? `, ${expedition.full_name.split(' ')[0]}` : ''}</h1>
+          <p className="text-sm text-zinc-500">Separe, envie e receba os equipamentos. A tela atualiza sozinha.</p>
+        </div>
+
+        {/* Abas com contagem */}
+        <nav className="grid grid-cols-4 gap-2" aria-label="Etapas da expedição">
+          {TABS.map(t => {
+            const Icon = t.icon;
+            const active = tab === t.id;
+            return (
+              <button key={t.id} onClick={() => setTab(t.id)} aria-pressed={active}
+                className={`relative rounded-2xl border px-2 py-3 flex flex-col items-center gap-1 transition-colors ${
+                  active ? 'bg-primary border-primary text-white [--color-white:#fff]' : 'bg-zinc-900/40 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                }`}>
+                <Icon className="h-5 w-5" />
+                <span className="text-xs font-semibold">{t.label}</span>
+                <span className={`text-lg font-bold leading-none ${active ? 'text-white' : counts[t.id] ? 'text-white' : 'text-zinc-600'}`}>{counts[t.id]}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="flex gap-2">
+          <div className="relative flex-1">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
+            <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Buscar pedido, OS, cliente, equipamento ou nº de série"
+              aria-label="Buscar"
+              className="w-full h-11 bg-zinc-900/40 border border-zinc-800 rounded-xl pl-9 pr-3 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-primary/50" />
+          </div>
+          <Button variant="outline" onClick={() => refetch()} disabled={isFetching} aria-label="Atualizar" className="h-11 w-11 p-0 rounded-xl border-zinc-800">
+            <RefreshCw className={`h-4 w-4 ${isFetching ? 'animate-spin' : ''}`} />
+          </Button>
+        </div>
+
+        {isLoading ? (
+          <div className="py-20 flex justify-center"><Loader2 className="h-7 w-7 animate-spin text-primary" /></div>
+        ) : error ? (
+          <EmptyState icon={PackageOpen} title="Não foi possível carregar os pedidos" description={friendlyError(error)} action={{ label: 'Tentar de novo', onClick: () => refetch() }} />
+        ) : visible.length === 0 ? (
+          <EmptyState icon={TABS.find(t => t.id === tab)!.icon} title={query ? 'Nada encontrado' : TABS.find(t => t.id === tab)!.empty}
+            description={query ? 'Tente outro termo de busca.' : 'Quando houver algo aqui, a lista atualiza sozinha.'} />
+        ) : (
+          <div className="space-y-3">
+            {visible.map(g => <ExpeditionOrderCard key={g.key} group={g} today={today} />)}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+function ExpeditionOrderCard({ group, today }: { group: OrderGroup; today: string }) {
+  const queryClient = useQueryClient();
+  const { lead, live, stage, reverse, bucket } = group;
+  const [busy, setBusy] = useState(false);
+  const [token, setToken] = useState('');
+  const [serials, setSerials] = useState<Record<string, string>>({});
+  const [checked, setChecked] = useState<Record<string, boolean>>({});
+
+  const delivery = lead.delivery_method === 'delivery';
+  const contractOk = live.every(i => !i.contract_required || i.contract_signed);
+  const shown = bucket === 'concluidos' ? group.items : live;
+  const daysToReturn = differenceInCalendarDays(parseISO(lead.end_date), parseISO(today));
+
+  const run = async (action: ExpeditionAction, success: string, opts?: { serials?: Record<string, string>; token?: string }) => {
+    setBusy(true);
+    try {
+      await runExpeditionAction(group.key, action, opts);
+      toast.success(success);
+      playSound(action === 'return_complete' || action === 'confirm_code' ? 'success' : 'status');
+      setChecked({});
+      setToken('');
+    } catch (e) {
+      toast.error(friendlyError(e, 'Não foi possível concluir. Atualize a tela e tente de novo.'));
+    } finally {
+      setBusy(false);
+      queryClient.invalidateQueries({ queryKey: ['expedition-orders'] });
+    }
+  };
+
+  const allChecked = shown.length > 0 && shown.every(i => checked[i.id]);
+  const toggle = (id: string) => setChecked(prev => ({ ...prev, [id]: !prev[id] }));
+
+  // ── Situação, em uma linha ──
+  const status = (() => {
+    if (bucket === 'concluidos') return { text: 'Locação encerrada', tone: 'text-emerald-400' };
+    switch (stage) {
+      case 'pending': return { text: 'Novo: separar', tone: 'text-amber-300' };
+      case 'picking': return { text: 'Em separação', tone: 'text-sky-300' };
+      case 'ready': return contractOk
+        ? { text: delivery ? 'Pronto para despachar' : 'Pronto para retirada', tone: 'text-emerald-400' }
+        : { text: 'Aguardando contrato assinado', tone: 'text-amber-300' };
+      case 'shipped': return { text: 'A caminho do cliente', tone: 'text-sky-300' };
+      case 'delivered': return { text: 'Entregue: aguardando o cliente confirmar', tone: 'text-zinc-400' };
+      default:
+        if (reverse === 'returned') return { text: 'Recebido: conferir e encerrar', tone: 'text-amber-300' };
+        if (reverse === 'collecting' || reverse === 'in_transit') return { text: 'Coleta em andamento', tone: 'text-sky-300' };
+        if (reverse === 'requested') return { text: 'Cliente pediu a devolução', tone: 'text-amber-300' };
+        if (daysToReturn < 0) return { text: `Devolução atrasada ${-daysToReturn} ${-daysToReturn === 1 ? 'dia' : 'dias'}`, tone: 'text-red-400' };
+        if (daysToReturn === 0) return { text: 'Devolve hoje', tone: 'text-amber-300' };
+        return { text: `Com o cliente · devolve em ${daysToReturn} ${daysToReturn === 1 ? 'dia' : 'dias'}`, tone: 'text-zinc-400' };
+    }
+  })();
+
+  const pickupReturn = live.some(i => i.delivery?.return_method === 'pickup');
+  const returnAddress = live.find(i => i.delivery?.reverse_logistics_address)?.delivery?.reverse_logistics_address;
+
+  const tokenBox = (label: string) => (
+    <div className="space-y-2">
+      <div className="flex flex-col sm:flex-row gap-2">
+        <div className="relative flex-1">
+          <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
+          <input value={token} onChange={e => setToken(e.target.value.replace(/\D/g, '').slice(0, 4))}
+            inputMode="numeric" placeholder="Código do cliente" aria-label="Código de 4 dígitos do cliente"
+            className="w-full h-12 bg-zinc-950 border border-zinc-800 rounded-xl pl-9 pr-3 text-lg font-bold tracking-[0.3em] text-white placeholder:text-sm placeholder:font-normal placeholder:tracking-normal placeholder:text-zinc-500 focus:outline-none focus:border-primary/50" />
+        </div>
+        <Button disabled={busy || token.length < 4 || !contractOk} onClick={() => run('confirm_code', delivery ? 'Entrega confirmada.' : 'Retirada confirmada.', { token })}
+          className="h-12 rounded-xl font-semibold px-6 bg-emerald-600 hover:bg-emerald-500 gap-2">
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <><CheckCircle2 className="h-4 w-4" /> {label}</>}
+        </Button>
+      </div>
+      <p className="text-xs text-zinc-500">Peça ao cliente o código de 4 dígitos que aparece no pedido dele.</p>
+    </div>
+  );
+
+  return (
+    <article className="rounded-2xl border border-zinc-800 bg-zinc-900/30 overflow-hidden">
+      {/* Cabeçalho do pedido */}
+      <div className="p-4 space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm font-bold text-white">{orderCode(group.key)}</span>
+          {lead.client_os_number && (
+            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-200">OS {lead.client_os_number}</span>
+          )}
+          <span className={`text-xs font-semibold ml-auto ${status.tone}`}>{status.text}</span>
+        </div>
+        <div>
+          <p className="text-base font-semibold text-white leading-snug">{lead.renter_name}</p>
+          {lead.project_name && <p className="text-xs text-zinc-500">{lead.project_name}</p>}
+        </div>
+        <div className="flex flex-col gap-1 text-sm text-zinc-300">
+          <p className="flex items-start gap-2">
+            {delivery ? <Truck className="h-4 w-4 text-primary shrink-0 mt-0.5" /> : <Store className="h-4 w-4 text-primary shrink-0 mt-0.5" />}
+            <span>
+              {delivery ? <>Entrega · {lead.delivery_address || 'endereço a confirmar'}</> : 'Retirada na locadora'}
+              {delivery && lead.delivery_contact && <span className="text-zinc-500"> · recebe: {lead.delivery_contact}</span>}
+            </span>
+          </p>
+          <p className="text-xs text-zinc-500">
+            {delivery ? 'Entrega' : 'Retirada'} {dDate(lead.start_date)} · Devolução {dDate(lead.end_date)}
+          </p>
+        </div>
+      </div>
+
+      {/* Itens */}
+      <ul className="border-t border-zinc-800/70 divide-y divide-zinc-800/70">
+        {shown.map(i => {
+          const d = i.delivery;
+          const picking = stage === 'picking' && bucket === 'separar';
+          const checking = bucket === 'devolucoes' && reverse === 'returned';
+          return (
+            <li key={i.id} className="px-4 py-3 flex flex-col sm:flex-row sm:items-center gap-3">
+              <div className="flex items-center gap-3 flex-1 min-w-0">
+                {(picking || checking) && (
+                  <input type="checkbox" checked={!!checked[i.id]} onChange={() => toggle(i.id)}
+                    aria-label={`${checking ? 'Conferido' : 'Separado'}: ${i.equipment?.name}`}
+                    className="h-6 w-6 shrink-0 accent-emerald-500 rounded" />
+                )}
+                <div className="w-12 h-12 rounded-xl bg-zinc-900 overflow-hidden shrink-0 flex items-center justify-center">
+                  {i.equipment?.image
+                    ? <img src={i.equipment.image} alt="" className="w-full h-full object-contain p-1" />
+                    : <Camera className="h-5 w-5 text-zinc-500" />}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-white leading-snug line-clamp-2">{i.equipment?.name}</p>
+                  <p className="text-xs text-zinc-500">
+                    {i.quantity || 1} un.{d?.serial_number ? ` · NS ${d.serial_number}` : ''}
+                    {i.status === 'approved' && bucket === 'devolucoes' ? ' · item novo, ainda não saiu' : ''}
+                  </p>
+                </div>
+              </div>
+              {picking && d?.id && (
+                <input value={serials[d.id] ?? d.serial_number ?? ''} onChange={e => setSerials(prev => ({ ...prev, [d.id]: e.target.value }))}
+                  placeholder="Nº de série (opcional)" aria-label={`Número de série: ${i.equipment?.name}`}
+                  className="sm:w-56 h-11 bg-zinc-950 border border-zinc-800 rounded-xl px-3 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-primary/50" />
+              )}
+            </li>
+          );
+        })}
+      </ul>
+
+      {/* Ação da etapa */}
+      {bucket !== 'concluidos' && (
+        <div className="border-t border-zinc-800/70 p-4 space-y-3 bg-zinc-950/30">
+          {stage === 'pending' && (
+            <Button disabled={busy} onClick={() => run('start_picking', 'Separação iniciada.')} className="w-full sm:w-auto h-12 rounded-xl font-semibold gap-2">
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <><ClipboardCheck className="h-4 w-4" /> Iniciar separação</>}
+            </Button>
+          )}
+
+          {stage === 'picking' && (
+            <>
+              {!allChecked && <p className="text-xs text-zinc-500">Marque cada item conforme separa. O nº de série é opcional.</p>}
+              <Button disabled={busy || !allChecked}
+                onClick={() => {
+                  const filled = Object.fromEntries(Object.entries(serials).filter(([, v]) => v.trim()));
+                  run('finish_picking', 'Separação concluída. O contrato foi para assinatura.', { serials: filled });
+                }}
+                className="w-full sm:w-auto h-12 rounded-xl font-semibold gap-2 bg-emerald-600 hover:bg-emerald-500">
+                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <><PackageCheck className="h-4 w-4" /> Concluir separação</>}
+              </Button>
+            </>
+          )}
+
+          {stage === 'ready' && !contractOk && (
+            <p className="text-sm text-amber-200 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3">
+              Tudo separado. O equipamento só sai depois que o cliente e a locadora assinarem o contrato. A tela libera sozinha.
+            </p>
+          )}
+
+          {stage === 'ready' && contractOk && delivery && (
+            <Button disabled={busy} onClick={() => run('ship', 'Pedido despachado.')} className="w-full sm:w-auto h-12 rounded-xl font-semibold gap-2">
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <><Truck className="h-4 w-4" /> Despachar pedido</>}
+            </Button>
+          )}
+
+          {stage === 'ready' && contractOk && !delivery && tokenBox('Confirmar retirada')}
+          {stage === 'shipped' && tokenBox('Confirmar entrega')}
+
+          {stage === 'delivered' && (
+            <p className="text-sm text-zinc-400">Entregue. Falta só o cliente confirmar o recebimento no app dele.</p>
+          )}
+
+          {/* ── Devoluções ── */}
+          {stage === 'confirmed' && reverse === 'requested' && pickupReturn && (
+            <div className="space-y-2">
+              <p className="text-sm text-zinc-300">Coleta em: <span className="text-white">{returnAddress || lead.delivery_address || 'endereço do cliente'}</span></p>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <Button disabled={busy} onClick={() => run('return_collect', 'Coleta iniciada.')} className="h-12 rounded-xl font-semibold gap-2">
+                  <Truck className="h-4 w-4" /> Saí para coletar
+                </Button>
+                <Button disabled={busy} variant="outline" onClick={() => run('return_receive', 'Equipamento recebido. Agora confira.')} className="h-12 rounded-xl border-zinc-700 font-semibold">
+                  Já recebi
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {stage === 'confirmed' && (reverse === 'collecting' || reverse === 'in_transit' || (reverse === 'requested' && !pickupReturn)) && (
+            <Button disabled={busy} onClick={() => run('return_receive', 'Equipamento recebido. Agora confira.')} className="w-full sm:w-auto h-12 rounded-xl font-semibold gap-2">
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <><PackageCheck className="h-4 w-4" /> Recebi o equipamento</>}
+            </Button>
+          )}
+
+          {stage === 'confirmed' && (reverse === 'not_started' || reverse === 'cancelled') && (
+            <Button disabled={busy} variant="outline"
+              onClick={async () => {
+                const ok = await confirmAction({
+                  title: 'Receber a devolução?',
+                  description: 'O cliente ainda não pediu a devolução pelo app. Confirme só se o equipamento já está com vocês.',
+                  confirmLabel: 'Sim, recebi',
+                });
+                if (ok) run('return_receive', 'Equipamento recebido. Agora confira.');
+              }}
+              className="w-full sm:w-auto h-12 rounded-xl border-zinc-700 font-semibold gap-2">
+              <PackageCheck className="h-4 w-4" /> Cliente trouxe: receber devolução
+            </Button>
+          )}
+
+          {stage === 'confirmed' && reverse === 'returned' && (
+            <>
+              <p className="text-xs text-zinc-500">{allChecked ? 'Tudo conferido.' : 'Confira cada item (e o nº de série) e marque.'}</p>
+              <Button disabled={busy || !allChecked} onClick={() => run('return_complete', 'Locação encerrada.')}
+                className="w-full sm:w-auto h-12 rounded-xl font-semibold gap-2 bg-emerald-600 hover:bg-emerald-500">
+                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <><CheckCircle2 className="h-4 w-4" /> Conferido: encerrar locação</>}
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+    </article>
+  );
+}

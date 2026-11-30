@@ -4,6 +4,7 @@ import { supabase } from '@/lib/supabase';
 import { Profile, Company, Branch } from '@/types/database';
 import { isMasterUser } from '@/lib/masterUsers';
 import { COMPANY_PUBLIC_COLUMNS, withPrivateFields } from '@/lib/companies';
+import { ExpeditionMembership, fetchExpeditionMembership } from '@/lib/expedition';
 
 interface TenantContextType {
     tenantId: string | null;
@@ -13,6 +14,8 @@ interface TenantContextType {
     isBranchManager: boolean;
     branchId: string | null;
     branch: Branch | null;
+    /** Funcionário da expedição de uma locadora (só vê o painel de expedição) */
+    expedition: ExpeditionMembership | null;
     isLoading: boolean;
     refreshTenant: () => Promise<void>;
 }
@@ -25,6 +28,7 @@ const TenantContext = createContext<TenantContextType>({
     isBranchManager: false,
     branchId: null,
     branch: null,
+    expedition: null,
     isLoading: true,
     refreshTenant: async () => {},
 });
@@ -35,12 +39,14 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
     const [company, setCompany] = useState<Company | null>(null);
     const [branchId, setBranchId] = useState<string | null>(null);
     const [branch, setBranch] = useState<Branch | null>(null);
+    const [expedition, setExpedition] = useState<ExpeditionMembership | null>(null);
     const [isLoading, setIsLoading] = useState(true);
 
     const fetchData = async () => {
         if (!user) {
             setProfile(null);
             setCompany(null);
+            setExpedition(null);
             setIsLoading(false);
             return;
         }
@@ -61,6 +67,17 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
             
             let currentProfile = profileData as Profile;
             let currentCompany: Company | null = null;
+
+            // 0. Expedição: entra só no painel de expedição, sem acesso à locadora
+            const membership = await fetchExpeditionMembership();
+            setExpedition(membership);
+            if (membership) {
+                setProfile(currentProfile);
+                setCompany(null);
+                setBranchId(null);
+                setBranch(null);
+                return;
+            }
 
             // 2. Buscar Empresa (Caminho 1: Via Company ID do perfil)
             if (currentProfile?.company_id) {
@@ -243,6 +260,7 @@ export function TenantProvider({ children }: { children: React.ReactNode }) {
             isBranchManager: !!branchId,
             branchId,
             branch,
+            expedition,
             isLoading: isLoading || authLoading,
             refreshTenant 
         }}>
