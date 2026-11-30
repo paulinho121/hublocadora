@@ -51,6 +51,7 @@ import { HubSupplementRequest } from '@/components/inventory/HubSupplementReques
 import { MasterCatalogSelector } from '@/components/inventory/MasterCatalogSelector';
 import { OrderLiveLocation } from '@/components/DeliveryMap';
 import { OrderReturnPanel } from '@/components/dashboard/OrderReturnPanel';
+import { OrderBillingPanel } from '@/components/dashboard/OrderBillingPanel';
 import { OrderProgress } from '@/components/dashboard/OrderProgress';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
 
@@ -1368,6 +1369,7 @@ export default function Dashboard() {
                            />
                          )}
                          <OrderReturnPanel orders={items} onRequestChange={canRequestChange ? openChange : undefined} />
+                         <OrderBillingPanel items={items} role={role} />
                        </div>
                      );
                    })}
