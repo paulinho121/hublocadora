@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { format, parseISO, differenceInCalendarDays } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import {
-  Camera, CheckCircle2, Inbox, MessageCircle, StickyNote, X, ClipboardCheck, ClipboardList, KeyRound, Loader2, LogOut, PackageCheck,
+  Camera, CheckCircle2, ChevronDown, Inbox, MessageCircle, StickyNote, X, ClipboardCheck, ClipboardList, KeyRound, Loader2, LogOut, PackageCheck,
   PackageOpen, RefreshCw, RotateCcw, Search, Store, Truck, Volume2, VolumeX,
 } from 'lucide-react';
 
@@ -95,6 +95,22 @@ function buildGroups(items: ExpeditionItem[]): OrderGroup[] {
   });
 }
 
+/** Data que importa em cada aba: saída (novos/separar/enviar) ou devolução */
+const keyDate = (g: OrderGroup) => (g.bucket === 'devolucoes' || g.bucket === 'concluidos' ? g.lead.end_date : g.lead.start_date);
+const URGENT_RETURN = ['returned', 'collecting', 'in_transit', 'requested'];
+
+/** Seção da lista: "Agir agora", "Atrasados", "Hoje", "Amanhã", dia da semana ou "Mais adiante" */
+function sectionOf(g: OrderGroup, today: string): { id: string; label: string; tone?: string } {
+  if (g.bucket === 'concluidos') return { id: 'all', label: '' };
+  if (g.bucket === 'devolucoes' && URGENT_RETURN.includes(g.reverse)) return { id: '0-now', label: 'Agir agora', tone: 'text-amber-300' };
+  const diff = differenceInCalendarDays(parseISO(keyDate(g)), parseISO(today));
+  if (diff < 0) return { id: '1-late', label: 'Atrasados', tone: 'text-red-400' };
+  if (diff === 0) return { id: '2-today', label: 'Hoje', tone: 'text-white' };
+  if (diff === 1) return { id: '3-tomorrow', label: 'Amanhã' };
+  if (diff < 7) return { id: `4-${keyDate(g)}`, label: format(parseISO(keyDate(g)), "EEEE, dd/MM", { locale: ptBR }) };
+  return { id: '9-later', label: 'Mais adiante' };
+}
+
 const TABS: { id: Bucket; label: string; short?: string; icon: typeof ClipboardList; empty: string }[] = [
   { id: 'novos', label: 'Novos', icon: Inbox, empty: 'Nenhum pedido ou alteração para responder.' },
   { id: 'separar', label: 'Separar', icon: ClipboardList, empty: 'Nenhum pedido para separar agora.' },
@@ -109,6 +125,8 @@ export default function Expedition() {
   const { data = [], isLoading, isFetching, refetch, error } = useExpeditionOrders(!!expedition);
   const [tab, setTab] = useState<Bucket>('novos');
   const [query, setQuery] = useState('');
+  // Lista compacta: um pedido aberto por vez
+  const [openKey, setOpenKey] = useState<string | null>(null);
   const [sounds, setSounds] = useState(soundsEnabled());
 
   const groups = useMemo(() => buildGroups(data), [data]);
@@ -147,9 +165,11 @@ export default function Expedition() {
       ].some(v => v && String(v).toLowerCase().includes(q)))
       .sort((a, b) => {
         if (tab === 'devolucoes') {
-          // Devolução pedida / recebida primeiro, depois quem devolve antes
-          const r = RETURN_ORDER.indexOf(a.reverse) - RETURN_ORDER.indexOf(b.reverse);
-          return r !== 0 ? r : a.lead.end_date.localeCompare(b.lead.end_date);
+          // Quem precisa de ação primeiro (recebido, coleta, pedido), depois quem devolve antes
+          const ua = URGENT_RETURN.includes(a.reverse) ? 0 : 1;
+          const ub = URGENT_RETURN.includes(b.reverse) ? 0 : 1;
+          if (ua !== ub) return ua - ub;
+          return a.lead.end_date.localeCompare(b.lead.end_date);
         }
         if (tab === 'concluidos') return b.lead.end_date.localeCompare(a.lead.end_date);
         return a.lead.start_date.localeCompare(b.lead.start_date);
@@ -245,8 +265,33 @@ export default function Expedition() {
           <EmptyState icon={TABS.find(t => t.id === tab)!.icon} title={query ? 'Nada encontrado' : TABS.find(t => t.id === tab)!.empty}
             description={query ? 'Tente outro termo de busca.' : 'Quando houver algo aqui, a lista atualiza sozinha.'} />
         ) : (
-          <div className="space-y-3">
-            {visible.map(g => <ExpeditionOrderCard key={g.key} group={g} today={today} unread={unread.has(g.key)} />)}
+          <div className="space-y-5">
+            {(() => {
+              // Agrupa por seção mantendo a ordem da lista
+              const sections: { id: string; label: string; tone?: string; groups: OrderGroup[] }[] = [];
+              for (const g of visible) {
+                const sec = sectionOf(g, today);
+                const last = sections[sections.length - 1];
+                if (last && last.id === sec.id) last.groups.push(g);
+                else sections.push({ ...sec, groups: [g] });
+              }
+              return sections.map(sec => (
+                <section key={sec.id} className="space-y-2" aria-label={sec.label || undefined}>
+                  {sec.label && (
+                    <h2 className={`text-xs font-bold uppercase tracking-wide px-1 flex items-center gap-2 ${sec.tone || 'text-zinc-500'}`}>
+                      {sec.label}<span className="text-zinc-600 font-semibold">{sec.groups.length}</span>
+                    </h2>
+                  )}
+                  <div className="rounded-2xl border border-zinc-800 bg-zinc-900/30 divide-y divide-zinc-800/80 overflow-hidden">
+                    {sec.groups.map(g => (
+                      <ExpeditionOrderCard key={g.key} group={g} today={today} unread={unread.has(g.key)}
+                        expanded={openKey === g.key || visible.length === 1}
+                        onToggle={() => setOpenKey(k => (k === g.key ? null : g.key))} />
+                    ))}
+                  </div>
+                </section>
+              ));
+            })()}
           </div>
         )}
       </main>
@@ -256,7 +301,9 @@ export default function Expedition() {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-function ExpeditionOrderCard({ group, today, unread }: { group: OrderGroup; today: string; unread: boolean }) {
+function ExpeditionOrderCard({ group, today, unread, expanded, onToggle }: {
+  group: OrderGroup; today: string; unread: boolean; expanded: boolean; onToggle: () => void;
+}) {
   const queryClient = useQueryClient();
   const { lead, live, stage, reverse, bucket, pending, removals, deliveryChange } = group;
   const [busy, setBusy] = useState(false);
@@ -269,6 +316,12 @@ function ExpeditionOrderCard({ group, today, unread }: { group: OrderGroup; toda
   const contractOk = live.every(i => !i.contract_required || i.contract_signed);
   const shown = bucket === 'concluidos' ? group.items : bucket === 'novos' ? [...live, ...pending] : live;
   const daysToReturn = differenceInCalendarDays(parseISO(lead.end_date), parseISO(today));
+  // O app grava "Projeto: <nome>" nas observações: não repete o que já aparece no topo
+  const cleanNotes = (lead.notes || '')
+    .split('\n')
+    .filter(l => !/^\s*projeto\s*:/i.test(l))
+    .join('\n')
+    .trim();
 
   const run = async (action: ExpeditionAction, success: string, opts?: { serials?: Record<string, string>; token?: string; bookingId?: string }) => {
     setBusy(true);
@@ -337,7 +390,36 @@ function ExpeditionOrderCard({ group, today, unread }: { group: OrderGroup; toda
   );
 
   return (
-    <article className="rounded-2xl border border-zinc-800 bg-zinc-900/30 overflow-hidden">
+    <article className={expanded ? 'bg-zinc-900/60' : ''}>
+      {/* Linha compacta: toque para abrir o pedido */}
+      <button onClick={onToggle} aria-expanded={expanded}
+        className="w-full text-left px-3 sm:px-4 py-3 flex items-center gap-3 hover:bg-zinc-900/60 transition-colors">
+        <span className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 ${delivery ? 'bg-primary/10 text-primary' : 'bg-zinc-800 text-zinc-300'}`}
+          title={delivery ? 'Entrega' : 'Retirada'}>
+          {delivery ? <Truck className="h-4 w-4" /> : <Store className="h-4 w-4" />}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-2 min-w-0">
+            <span className="text-sm font-bold text-white shrink-0">{orderCode(group.key)}</span>
+            {lead.client_os_number && <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded-md bg-zinc-800 text-zinc-300 shrink-0 hidden sm:inline">OS {lead.client_os_number}</span>}
+            {unread && <span className="h-2 w-2 rounded-full bg-amber-400 shrink-0" aria-label="mensagem nova" />}
+            <span className="text-sm text-zinc-300 truncate">{lead.renter_name}</span>
+          </span>
+          <span className={`block text-xs truncate ${status.tone}`}>
+            {status.text}
+            <span className="text-zinc-500"> · {shown.length} {shown.length === 1 ? 'item' : 'itens'}</span>
+          </span>
+        </span>
+        <span className="text-right shrink-0">
+          <span className="block text-xs font-semibold text-zinc-300">
+            {bucket === 'devolucoes' || bucket === 'concluidos' ? 'Devolução' : delivery ? 'Entrega' : 'Retirada'}
+          </span>
+          <span className="block text-xs text-zinc-500">{format(parseISO(keyDate(group)), 'dd/MM', { locale: ptBR })}</span>
+        </span>
+        <ChevronDown className={`h-4 w-4 text-zinc-500 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+      </button>
+
+      {expanded && <div className="border-t border-zinc-800/70">
       {chatOpen && (
         <OrderChatSheet
           title={`Chat · ${orderCode(group.key)}`}
@@ -348,13 +430,9 @@ function ExpeditionOrderCard({ group, today, unread }: { group: OrderGroup; toda
       )}
       {/* Cabeçalho do pedido */}
       <div className="p-4 space-y-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm font-bold text-white">{orderCode(group.key)}</span>
-          {lead.client_os_number && (
-            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-200">OS {lead.client_os_number}</span>
-          )}
-          <span className={`text-xs font-semibold ml-auto ${status.tone}`}>{status.text}</span>
-        </div>
+        {lead.client_os_number && (
+          <p className="text-xs text-zinc-500 sm:hidden">OS do cliente: <span className="text-zinc-300 font-semibold">{lead.client_os_number}</span></p>
+        )}
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
             <p className="text-base font-semibold text-white leading-snug">{lead.renter_name}</p>
@@ -387,10 +465,10 @@ function ExpeditionOrderCard({ group, today, unread }: { group: OrderGroup; toda
           <p className="text-xs text-zinc-500">
             {delivery ? 'Entrega' : 'Retirada'} {dDate(lead.start_date)} · Devolução {dDate(lead.end_date)}
           </p>
-          {lead.notes && (
+          {cleanNotes && (
             <p className="flex items-start gap-2 text-xs text-zinc-400 mt-1">
               <StickyNote className="h-3.5 w-3.5 shrink-0 mt-0.5 text-zinc-500" />
-              <span><span className="text-zinc-500">Observação do cliente:</span> {lead.notes}</span>
+              <span><span className="text-zinc-500">Observação do cliente:</span> {cleanNotes}</span>
             </p>
           )}
         </div>
@@ -600,6 +678,7 @@ function ExpeditionOrderCard({ group, today, unread }: { group: OrderGroup; toda
           )}
         </div>
       )}
+      </div>}
     </article>
   );
 }
