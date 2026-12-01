@@ -19,7 +19,7 @@ export interface ExpeditionItem {
   id: string;
   group_key: string;
   company_id: string;
-  status: 'approved' | 'active' | 'completed';
+  status: 'pending' | 'approved' | 'active' | 'completed';
   quantity: number | null;
   start_date: string;
   end_date: string;
@@ -28,6 +28,12 @@ export interface ExpeditionItem {
   delivery_method: 'pickup' | 'delivery';
   delivery_address: string | null;
   delivery_contact: string | null;
+  /** Observação do cliente no pedido */
+  notes: string | null;
+  /** Cliente pediu para tirar este item */
+  removal_requested_at: string | null;
+  /** Cliente pediu para trocar retirada ↔ entrega */
+  delivery_change: { method: 'pickup' | 'delivery'; address?: string | null; contact?: string | null } | null;
   created_at: string;
   contract_required: boolean;
   contract_signed: boolean;
@@ -46,6 +52,12 @@ export interface ExpeditionItem {
 }
 
 export type ExpeditionAction =
+  | 'approve'
+  | 'reject'
+  | 'removal_approve'
+  | 'removal_reject'
+  | 'delivery_change_approve'
+  | 'delivery_change_reject'
   | 'start_picking'
   | 'finish_picking'
   | 'ship'
@@ -79,13 +91,14 @@ export function useExpeditionOrders(enabled = true) {
 export async function runExpeditionAction(
   groupKey: string,
   action: ExpeditionAction,
-  opts: { serials?: Record<string, string>; token?: string } = {},
+  opts: { serials?: Record<string, string>; token?: string; bookingId?: string } = {},
 ) {
   const { data, error } = await supabase.rpc('expedition_action', {
     p_group_key: groupKey,
     p_action: action,
     p_serials: opts.serials ?? null,
     p_token: opts.token ?? null,
+    p_booking_id: opts.bookingId ?? null,
   });
   if (error) throw error;
   return data as number;

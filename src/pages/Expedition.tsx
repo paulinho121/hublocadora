@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { format, parseISO, differenceInCalendarDays } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import {
-  Camera, CheckCircle2, MessageCircle, ClipboardCheck, ClipboardList, KeyRound, Loader2, LogOut, PackageCheck,
+  Camera, CheckCircle2, Inbox, MessageCircle, StickyNote, X, ClipboardCheck, ClipboardList, KeyRound, Loader2, LogOut, PackageCheck,
   PackageOpen, RefreshCw, RotateCcw, Search, Store, Truck, Volume2, VolumeX,
 } from 'lucide-react';
 
@@ -21,17 +21,20 @@ import { playSound, setSoundsEnabled, soundsEnabled } from '@/lib/sounds';
 import { todayStr } from '@/lib/schedule';
 import { supabase } from '@/lib/supabase';
 import { OrderChatSheet } from '@/components/dashboard/OrderChatLauncher';
+import { ContractPanel } from '@/components/contracts/ContractPanel';
 
 /**
- * Painel da EXPEDIÇÃO: o funcionário da locadora separa, anota o nº de série,
- * envia/entrega com o código do cliente e recebe as devoluções. Sem valores.
+ * Painel da EXPEDIÇÃO: o funcionário da locadora recebe o pedido (aprova ou
+ * recusa, responde alterações), separa, anota o nº de série, contra-assina o
+ * contrato, envia/entrega com o código do cliente e recebe as devoluções.
+ * Sem valores (só o contrato, que mostra o que está sendo assinado).
  */
 
 const STAGES = ['pending', 'picking', 'ready', 'shipped', 'delivered', 'confirmed'] as const;
 type Stage = typeof STAGES[number];
 const RETURN_ORDER = ['returned', 'collecting', 'in_transit', 'requested', 'not_started', 'cancelled', 'completed'];
 
-type Bucket = 'separar' | 'enviar' | 'devolucoes' | 'concluidos';
+type Bucket = 'novos' | 'separar' | 'enviar' | 'devolucoes' | 'concluidos';
 
 interface OrderGroup {
   key: string;
@@ -42,6 +45,12 @@ interface OrderGroup {
   reverse: string;
   bucket: Bucket;
   lead: ExpeditionItem;
+  /** Itens novos esperando aprovação */
+  pending: ExpeditionItem[];
+  /** Itens que o cliente pediu para tirar */
+  removals: ExpeditionItem[];
+  /** Troca de retirada ↔ entrega pedida pelo cliente */
+  deliveryChange: ExpeditionItem['delivery_change'];
 }
 
 const dDate = (s?: string | null) => (s ? format(parseISO(s), "dd/MM (EEE)", { locale: ptBR }) : '—');
@@ -69,29 +78,36 @@ function buildGroups(items: ExpeditionItem[]): OrderGroup[] {
       .map(i => i.delivery?.reverse_logistics_status || 'not_started')
       .sort((a, b) => RETURN_ORDER.indexOf(a) - RETURN_ORDER.indexOf(b))[0] || 'not_started';
 
+    // Algo para responder (pedido novo, item acrescentado ou alteração) vem antes de tudo
+    const pending = list.filter(i => i.status === 'pending');
+    const removals = live.filter(i => !!i.removal_requested_at);
+    const deliveryChange = list.find(i => i.delivery_change)?.delivery_change || null;
+
     let bucket: Bucket;
-    if (!stage) bucket = 'concluidos';
+    if (pending.length || removals.length || deliveryChange) bucket = 'novos';
+    else if (!stage) bucket = 'concluidos';
     else if (stage === 'pending' || stage === 'picking') bucket = 'separar';
     else if (stage === 'ready' || stage === 'shipped' || stage === 'delivered') bucket = 'enviar';
     else bucket = 'devolucoes';
 
     const lead = [...list].sort((a, b) => a.created_at.localeCompare(b.created_at))[0];
-    return { key, items: list, live, stage, reverse, bucket, lead };
+    return { key, items: list, live, stage, reverse, bucket, lead, pending, removals, deliveryChange };
   });
 }
 
-const TABS: { id: Bucket; label: string; icon: typeof ClipboardList; empty: string }[] = [
+const TABS: { id: Bucket; label: string; short?: string; icon: typeof ClipboardList; empty: string }[] = [
+  { id: 'novos', label: 'Novos', icon: Inbox, empty: 'Nenhum pedido ou alteração para responder.' },
   { id: 'separar', label: 'Separar', icon: ClipboardList, empty: 'Nenhum pedido para separar agora.' },
   { id: 'enviar', label: 'Enviar', icon: Truck, empty: 'Nenhum pedido esperando envio ou retirada.' },
-  { id: 'devolucoes', label: 'Devoluções', icon: RotateCcw, empty: 'Nenhum equipamento com cliente.' },
-  { id: 'concluidos', label: 'Concluídos', icon: CheckCircle2, empty: 'Nada encerrado nos últimos 7 dias.' },
+  { id: 'devolucoes', label: 'Devoluções', short: 'Retornos', icon: RotateCcw, empty: 'Nenhum equipamento com cliente.' },
+  { id: 'concluidos', label: 'Concluídos', short: 'Feitos', icon: CheckCircle2, empty: 'Nada encerrado nos últimos 7 dias.' },
 ];
 
 export default function Expedition() {
   const { expedition } = useTenant();
   const { signOut } = useAuth();
   const { data = [], isLoading, isFetching, refetch, error } = useExpeditionOrders(!!expedition);
-  const [tab, setTab] = useState<Bucket>('separar');
+  const [tab, setTab] = useState<Bucket>('novos');
   const [query, setQuery] = useState('');
   const [sounds, setSounds] = useState(soundsEnabled());
 
@@ -115,7 +131,7 @@ export default function Expedition() {
     refetchInterval: 15_000,
   });
   const counts = useMemo(() => {
-    const c: Record<Bucket, number> = { separar: 0, enviar: 0, devolucoes: 0, concluidos: 0 };
+    const c: Record<Bucket, number> = { novos: 0, separar: 0, enviar: 0, devolucoes: 0, concluidos: 0 };
     for (const g of groups) c[g.bucket]++;
     return c;
   }, [groups]);
@@ -140,14 +156,14 @@ export default function Expedition() {
       });
   }, [groups, tab, query]);
 
-  // Som quando chega pedido novo para separar (a lista atualiza a cada 15s)
+  // Som quando chega pedido novo, item acrescentado ou alteração (a lista atualiza a cada 15s)
   const seen = useRef<Set<string> | null>(null);
   useEffect(() => {
     if (isLoading) return;
-    const now = new Set(groups.filter(g => g.stage === 'pending').map(g => g.key));
+    const now = new Set(groups.filter(g => g.bucket === 'novos').map(g => g.key));
     if (seen.current && [...now].some(k => !seen.current!.has(k))) {
       playSound('order');
-      toast.info('Pedido novo para separar.');
+      toast.info('Pedido novo para responder.');
     }
     seen.current = now;
   }, [groups, isLoading]);
@@ -183,21 +199,26 @@ export default function Expedition() {
       <main className="max-w-5xl mx-auto px-4 py-5 space-y-4 pb-[calc(env(safe-area-inset-bottom)+24px)]">
         <div>
           <h1 className="text-2xl font-bold text-white">Olá{expedition?.full_name ? `, ${expedition.full_name.split(' ')[0]}` : ''}</h1>
-          <p className="text-sm text-zinc-500">Separe, envie e receba os equipamentos. A tela atualiza sozinha.</p>
+          <p className="text-sm text-zinc-500">Receba os pedidos, separe, assine o contrato, envie e receba de volta. A tela atualiza sozinha.</p>
         </div>
 
         {/* Abas com contagem */}
-        <nav className="grid grid-cols-4 gap-2" aria-label="Etapas da expedição">
+        <nav className="grid grid-cols-5 gap-1.5 sm:gap-2" aria-label="Etapas da expedição">
           {TABS.map(t => {
             const Icon = t.icon;
             const active = tab === t.id;
             return (
               <button key={t.id} onClick={() => setTab(t.id)} aria-pressed={active}
-                className={`relative rounded-2xl border px-2 py-3 flex flex-col items-center gap-1 transition-colors ${
+                className={`relative rounded-2xl border px-1 py-3 flex flex-col items-center gap-1 transition-colors ${
                   active ? 'bg-primary border-primary text-white [--color-white:#fff]' : 'bg-zinc-900/40 border-zinc-800 text-zinc-300 hover:border-zinc-700'
                 }`}>
                 <Icon className="h-5 w-5" />
-                <span className="text-xs font-semibold">{t.label}</span>
+                <span className="text-[11px] sm:text-xs font-semibold truncate max-w-full">
+                  {t.short ? <><span className="sm:hidden">{t.short}</span><span className="hidden sm:inline">{t.label}</span></> : t.label}
+                </span>
+                {t.id === 'novos' && counts.novos > 0 && !active && (
+                  <span className="absolute top-1.5 right-1.5 h-2.5 w-2.5 rounded-full bg-amber-400 animate-pulse" aria-hidden />
+                )}
                 <span className={`text-lg font-bold leading-none ${active ? 'text-white' : counts[t.id] ? 'text-white' : 'text-zinc-600'}`}>{counts[t.id]}</span>
               </button>
             );
@@ -237,7 +258,7 @@ export default function Expedition() {
 
 function ExpeditionOrderCard({ group, today, unread }: { group: OrderGroup; today: string; unread: boolean }) {
   const queryClient = useQueryClient();
-  const { lead, live, stage, reverse, bucket } = group;
+  const { lead, live, stage, reverse, bucket, pending, removals, deliveryChange } = group;
   const [busy, setBusy] = useState(false);
   const [token, setToken] = useState('');
   const [serials, setSerials] = useState<Record<string, string>>({});
@@ -246,10 +267,10 @@ function ExpeditionOrderCard({ group, today, unread }: { group: OrderGroup; toda
 
   const delivery = lead.delivery_method === 'delivery';
   const contractOk = live.every(i => !i.contract_required || i.contract_signed);
-  const shown = bucket === 'concluidos' ? group.items : live;
+  const shown = bucket === 'concluidos' ? group.items : bucket === 'novos' ? [...live, ...pending] : live;
   const daysToReturn = differenceInCalendarDays(parseISO(lead.end_date), parseISO(today));
 
-  const run = async (action: ExpeditionAction, success: string, opts?: { serials?: Record<string, string>; token?: string }) => {
+  const run = async (action: ExpeditionAction, success: string, opts?: { serials?: Record<string, string>; token?: string; bookingId?: string }) => {
     setBusy(true);
     try {
       await runExpeditionAction(group.key, action, opts);
@@ -271,6 +292,11 @@ function ExpeditionOrderCard({ group, today, unread }: { group: OrderGroup; toda
   // ── Situação, em uma linha ──
   const status = (() => {
     if (bucket === 'concluidos') return { text: 'Locação encerrada', tone: 'text-emerald-400' };
+    if (bucket === 'novos') {
+      if (pending.length) return { text: live.length ? 'Itens acrescentados: aprovar' : 'Pedido novo: aprovar ou recusar', tone: 'text-amber-300' };
+      if (removals.length) return { text: 'Cliente pediu para tirar item', tone: 'text-amber-300' };
+      return { text: 'Cliente pediu troca de modalidade', tone: 'text-amber-300' };
+    }
     switch (stage) {
       case 'pending': return { text: 'Novo: separar', tone: 'text-amber-300' };
       case 'picking': return { text: 'Em separação', tone: 'text-sky-300' };
@@ -361,6 +387,12 @@ function ExpeditionOrderCard({ group, today, unread }: { group: OrderGroup; toda
           <p className="text-xs text-zinc-500">
             {delivery ? 'Entrega' : 'Retirada'} {dDate(lead.start_date)} · Devolução {dDate(lead.end_date)}
           </p>
+          {lead.notes && (
+            <p className="flex items-start gap-2 text-xs text-zinc-400 mt-1">
+              <StickyNote className="h-3.5 w-3.5 shrink-0 mt-0.5 text-zinc-500" />
+              <span><span className="text-zinc-500">Observação do cliente:</span> {lead.notes}</span>
+            </p>
+          )}
         </div>
       </div>
 
@@ -389,8 +421,44 @@ function ExpeditionOrderCard({ group, today, unread }: { group: OrderGroup; toda
                     {i.quantity || 1} un.{d?.serial_number ? ` · NS ${d.serial_number}` : ''}
                     {i.status === 'approved' && bucket === 'devolucoes' ? ' · item novo, ainda não saiu' : ''}
                   </p>
+                  {bucket === 'novos' && i.status === 'pending' && (
+                    <span className="inline-block mt-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-400/15 text-amber-200">{live.length ? 'Acrescentado' : 'Novo'}</span>
+                  )}
+                  {bucket === 'novos' && i.removal_requested_at && (
+                    <span className="inline-block mt-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-red-500/15 text-red-300">Cliente pediu para tirar</span>
+                  )}
                 </div>
               </div>
+              {/* Responder item a item (quando há mais de um para responder) */}
+              {bucket === 'novos' && i.status === 'pending' && pending.length > 1 && (
+                <div className="flex gap-2 sm:shrink-0">
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => run('approve', `${i.equipment?.name} aprovado.`, { bookingId: i.id })}
+                    className="h-10 rounded-xl border-zinc-700 text-xs font-semibold gap-1.5 flex-1 sm:flex-none">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" /> Aprovar
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={busy}
+                    onClick={async () => {
+                      if (await confirmAction({ title: `Recusar ${i.equipment?.name}?`, description: 'O cliente é avisado e o item sai do pedido.', confirmLabel: 'Recusar', destructive: true })) {
+                        run('reject', 'Item recusado.', { bookingId: i.id });
+                      }
+                    }}
+                    className="h-10 rounded-xl text-zinc-400 hover:text-destructive text-xs font-semibold gap-1.5 flex-1 sm:flex-none">
+                    <X className="h-3.5 w-3.5" /> Recusar
+                  </Button>
+                </div>
+              )}
+              {bucket === 'novos' && i.removal_requested_at && (
+                <div className="flex gap-2 sm:shrink-0">
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => run('removal_approve', 'Item removido do pedido.', { bookingId: i.id })}
+                    className="h-10 rounded-xl border-zinc-700 text-xs font-semibold flex-1 sm:flex-none">
+                    Aceitar remoção
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => run('removal_reject', 'Item mantido no pedido.', { bookingId: i.id })}
+                    className="h-10 rounded-xl text-zinc-400 text-xs font-semibold flex-1 sm:flex-none">
+                    Manter
+                  </Button>
+                </div>
+              )}
               {picking && d?.id && (
                 <input value={serials[d.id] ?? d.serial_number ?? ''} onChange={e => setSerials(prev => ({ ...prev, [d.id]: e.target.value }))}
                   placeholder="Nº de série (opcional)" aria-label={`Número de série: ${i.equipment?.name}`}
@@ -401,8 +469,53 @@ function ExpeditionOrderCard({ group, today, unread }: { group: OrderGroup; toda
         })}
       </ul>
 
+      {/* Responder: pedido novo, itens acrescentados, troca de modalidade */}
+      {bucket === 'novos' && (pending.length > 0 || deliveryChange) && (
+        <div className="border-t border-zinc-800/70 p-4 space-y-3 bg-zinc-950/30">
+          {deliveryChange && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 space-y-2">
+              <p className="text-sm text-amber-100">
+                O cliente quer mudar para <strong>{deliveryChange.method === 'delivery' ? 'entrega no local' : 'retirada na locadora'}</strong>
+                {deliveryChange.method === 'delivery' && deliveryChange.address ? <> · {deliveryChange.address}</> : null}
+                {deliveryChange.method === 'delivery' && deliveryChange.contact ? <span className="text-amber-200/70"> · recebe: {deliveryChange.contact}</span> : null}.
+              </p>
+              <p className="text-xs text-amber-200/70">Se aceitar, o contrato é refeito e as duas partes assinam de novo.</p>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <Button disabled={busy} onClick={() => run('delivery_change_approve', 'Modalidade alterada.')} className="h-11 rounded-xl text-xs font-semibold">
+                  Aceitar troca
+                </Button>
+                <Button disabled={busy} variant="ghost" onClick={() => run('delivery_change_reject', 'Modalidade mantida.')} className="h-11 rounded-xl text-zinc-400 text-xs font-semibold">
+                  Manter como está
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {pending.length > 0 && (
+            <div className="flex flex-col sm:flex-row gap-2">
+              <Button disabled={busy} onClick={() => run('approve', pending.length > 1 ? 'Itens aprovados. Já pode separar.' : 'Aprovado. Já pode separar.')}
+                className="h-12 rounded-xl font-semibold gap-2 bg-emerald-600 hover:bg-emerald-500">
+                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <><CheckCircle2 className="h-4 w-4" /> {pending.length > 1 ? `Aprovar ${pending.length} itens` : 'Aprovar pedido'}</>}
+              </Button>
+              <Button disabled={busy} variant="ghost"
+                onClick={async () => {
+                  if (await confirmAction({
+                    title: pending.length > 1 ? `Recusar os ${pending.length} itens?` : 'Recusar o pedido?',
+                    description: 'O cliente é avisado. Se for falta de equipamento, avise pelo chat antes.',
+                    confirmLabel: 'Recusar',
+                    destructive: true,
+                  })) run('reject', 'Recusado. O cliente foi avisado.');
+                }}
+                className="h-12 rounded-xl text-zinc-400 hover:text-destructive font-semibold">
+                {pending.length > 1 ? 'Recusar todos' : 'Recusar'}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Ação da etapa */}
-      {bucket !== 'concluidos' && (
+      {bucket !== 'concluidos' && bucket !== 'novos' && (
         <div className="border-t border-zinc-800/70 p-4 space-y-3 bg-zinc-950/30">
           {stage === 'pending' && (
             <Button disabled={busy} onClick={() => run('start_picking', 'Separação iniciada.')} className="w-full sm:w-auto h-12 rounded-xl font-semibold gap-2">
@@ -424,11 +537,8 @@ function ExpeditionOrderCard({ group, today, unread }: { group: OrderGroup; toda
             </>
           )}
 
-          {stage === 'ready' && !contractOk && (
-            <p className="text-sm text-amber-200 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3">
-              Tudo separado. O equipamento só sai depois que o cliente e a locadora assinarem o contrato. A tela libera sozinha.
-            </p>
-          )}
+          {/* Contrato: o cliente assina e a expedição contra-assina pela locadora (ou registra a via de papel) */}
+          {stage === 'ready' && <ContractPanel bookings={group.items} role="provider" />}
 
           {stage === 'ready' && contractOk && delivery && (
             <Button disabled={busy} onClick={() => run('ship', 'Pedido despachado.')} className="w-full sm:w-auto h-12 rounded-xl font-semibold gap-2">

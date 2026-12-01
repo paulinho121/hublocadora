@@ -28,7 +28,7 @@ const KEYS_BY_TABLE: Record<string, string[]> = {
   ],
   deliveries: ['deliveries', 'bookings', 'projects'],
   booking_extensions: ['booking-extensions', 'booking-extensions-pending', 'bookings'],
-  rental_contracts: ['rental-contracts'],
+  rental_contracts: ['rental-contracts', 'expedition-orders'],
   order_messages: ['order-messages', 'order-messages-unread'],
   order_boletos: ['order-boletos'],
 };
