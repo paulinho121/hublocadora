@@ -22,6 +22,10 @@ export interface ContractItem {
   shoot_start?: string | null;
   shoot_end?: string | null;
   total: number;
+  /** Nº de série anotado na separação (V61) */
+  serial_number?: string | null;
+  /** Item marcado como "sem nº de série" (V61) */
+  no_serial?: boolean;
 }
 
 export interface ContractData {
@@ -129,7 +133,9 @@ export function renderContractText(data: ContractData, code: string): string {
     const shoot = days.length
       ? `gravação em ${formatShootDays(days)} (${days.length} ${days.length === 1 ? 'diária' : 'diárias'})`
       : `de ${dayMonth(i.pickup_date)} a ${dayMonth(i.return_date)}`;
-    return `  1.${n + 1}. ${i.quantity} × ${i.name}${brand} — diária de ${brl(i.daily_rate)} por unidade — ${shoot} — subtotal ${brl(i.total)}.`;
+    // Contratos antigos não têm estes campos: o texto deles continua igual
+    const serial = i.serial_number ? ` Nº de série: ${i.serial_number}.` : i.no_serial ? ' Sem número de série.' : '';
+    return `  1.${n + 1}. ${i.quantity} × ${i.name}${brand} — diária de ${brl(i.daily_rate)} por unidade — ${shoot} — subtotal ${brl(i.total)}.${serial}`;
   }).join('\n');
 
   const allShoot = [...new Set(data.items.flatMap(itemShootDays))].sort();

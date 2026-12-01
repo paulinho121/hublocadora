@@ -57,6 +57,8 @@ export function OrderFulfillmentPanel({ items, role, companyLabel }: OrderFulfil
   const [busy, setBusy] = useState(false);
   const [token, setToken] = useState('');
   const [serials, setSerials] = useState<Record<string, string>>({});
+  // Itens marcados como "sem nº de série" (por entrega)
+  const [noSerial, setNoSerial] = useState<Record<string, boolean>>({});
   const [tracking, setTracking] = useState<any | null>(null);
   // Fotos anexadas pelo cliente ao confirmar o recebimento
   const [photos, setPhotos] = useState<File[]>([]);
@@ -108,8 +110,21 @@ export function OrderFulfillmentPanel({ items, role, companyLabel }: OrderFulfil
 
   const startPicking = () => run(() => setAll('picking'), 'Separação iniciada para todos os itens.');
 
+  // Cada item: nº de série (sai no contrato) ou "sem nº de série"
+  const serialOf = (d: any) => (serials[d.id] ?? d.serial_number ?? '').trim();
+  const noSerialOf = (d: any) => noSerial[d.id] ?? !!d.no_serial;
+  const missingSerial = live.filter(i => {
+    const d = getDelivery(i);
+    return d?.id && !serialOf(d) && !noSerialOf(d);
+  }).length;
+
   const finishPicking = () => run(
-    () => setAll('ready', id => (serials[id]?.trim() ? { serial_number: serials[id].trim() } : {})),
+    () => setAll('ready', id => {
+      const d = live.map(getDelivery).find((x: any) => x?.id === id) || { id };
+      return noSerialOf(d)
+        ? { serial_number: null, no_serial: true }
+        : { serial_number: serialOf(d) || null, no_serial: false };
+    }),
     'Separação concluída. O contrato foi enviado para assinatura.',
   );
 
@@ -221,20 +236,33 @@ export function OrderFulfillmentPanel({ items, role, companyLabel }: OrderFulfil
                 {live.map(i => {
                   const d = getDelivery(i);
                   if (!d?.id) return null;
+                  const none = noSerialOf(d);
                   return (
-                    <label key={i.id} className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-3">
+                    <div key={i.id} className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-3">
                       <span className="text-sm text-zinc-300 sm:w-48 truncate">{i.equipment?.name} · {i.quantity || 1} un.</span>
                       <input
-                        value={serials[d.id] ?? ''}
+                        value={none ? '' : (serials[d.id] ?? d.serial_number ?? '')}
                         onChange={e => setSerials(prev => ({ ...prev, [d.id]: e.target.value }))}
-                        placeholder="Nº de série (opcional)"
-                        className="flex-1 h-11 bg-zinc-950 border border-zinc-800 rounded-xl px-3 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-primary/50"
+                        disabled={none}
+                        placeholder={none ? 'Sem nº de série' : (i.quantity || 1) > 1 ? 'Nº de série (separe por vírgula)' : 'Nº de série'}
+                        aria-label={`Número de série: ${i.equipment?.name}`}
+                        className="flex-1 h-11 bg-zinc-950 border border-zinc-800 rounded-xl px-3 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-primary/50 disabled:opacity-50"
                       />
-                    </label>
+                      <label className="flex items-center gap-2 text-xs text-zinc-400 cursor-pointer select-none shrink-0">
+                        <input type="checkbox" checked={none} onChange={e => setNoSerial(prev => ({ ...prev, [d.id]: e.target.checked }))} className="h-4 w-4 accent-zinc-400" />
+                        Não tem nº de série
+                      </label>
+                    </div>
                   );
                 })}
               </div>
-              <Button disabled={busy} onClick={finishPicking} className="w-full sm:w-auto h-12 rounded-xl font-semibold gap-2 bg-emerald-600 hover:bg-emerald-500">
+              {missingSerial > 0 && (
+                <p className="text-xs text-zinc-500">
+                  Informe o nº de série de cada item (ele sai no contrato) ou marque "Não tem nº de série".
+                  <span className="text-amber-300"> Falta em {missingSerial} {missingSerial === 1 ? 'item' : 'itens'}.</span>
+                </p>
+              )}
+              <Button disabled={busy || missingSerial > 0} onClick={finishPicking} className="w-full sm:w-auto h-12 rounded-xl font-semibold gap-2 bg-emerald-600 hover:bg-emerald-500">
                 {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <><PackageCheck className="h-4 w-4" /> Concluir separação de tudo</>}
               </Button>
             </div>

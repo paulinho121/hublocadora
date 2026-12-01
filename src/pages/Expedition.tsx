@@ -309,6 +309,8 @@ function ExpeditionOrderCard({ group, today, unread, expanded, onToggle }: {
   const [busy, setBusy] = useState(false);
   const [token, setToken] = useState('');
   const [serials, setSerials] = useState<Record<string, string>>({});
+  // Itens marcados como "sem nº de série" (por entrega)
+  const [noSerial, setNoSerial] = useState<Record<string, boolean>>({});
   const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [chatOpen, setChatOpen] = useState(false);
 
@@ -323,7 +325,7 @@ function ExpeditionOrderCard({ group, today, unread, expanded, onToggle }: {
     .join('\n')
     .trim();
 
-  const run = async (action: ExpeditionAction, success: string, opts?: { serials?: Record<string, string>; token?: string; bookingId?: string }) => {
+  const run = async (action: ExpeditionAction, success: string, opts?: { serials?: Record<string, { serial: string; none: boolean }>; token?: string; bookingId?: string }) => {
     setBusy(true);
     try {
       await runExpeditionAction(group.key, action, opts);
@@ -340,6 +342,10 @@ function ExpeditionOrderCard({ group, today, unread, expanded, onToggle }: {
   };
 
   const allChecked = shown.length > 0 && shown.every(i => checked[i.id]);
+  // Separação: cada item precisa do nº de série ou da marcação "sem nº de série"
+  const serialOf = (i: ExpeditionItem) => (i.delivery ? (serials[i.delivery.id] ?? i.delivery.serial_number ?? '').trim() : '');
+  const noSerialOf = (i: ExpeditionItem) => (i.delivery ? (noSerial[i.delivery.id] ?? !!i.delivery.no_serial) : false);
+  const missingSerial = shown.filter(i => i.delivery && !serialOf(i) && !noSerialOf(i)).length;
   const toggle = (id: string) => setChecked(prev => ({ ...prev, [id]: !prev[id] }));
 
   // ── Situação, em uma linha ──
@@ -496,7 +502,7 @@ function ExpeditionOrderCard({ group, today, unread, expanded, onToggle }: {
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-white leading-snug line-clamp-2">{i.equipment?.name}</p>
                   <p className="text-xs text-zinc-500">
-                    {i.quantity || 1} un.{d?.serial_number ? ` · NS ${d.serial_number}` : ''}
+                    {i.quantity || 1} un.{d?.serial_number ? ` · NS ${d.serial_number}` : d?.no_serial ? ' · sem nº de série' : ''}
                     {i.status === 'approved' && bucket === 'devolucoes' ? ' · item novo, ainda não saiu' : ''}
                   </p>
                   {bucket === 'novos' && i.status === 'pending' && (
@@ -538,9 +544,19 @@ function ExpeditionOrderCard({ group, today, unread, expanded, onToggle }: {
                 </div>
               )}
               {picking && d?.id && (
-                <input value={serials[d.id] ?? d.serial_number ?? ''} onChange={e => setSerials(prev => ({ ...prev, [d.id]: e.target.value }))}
-                  placeholder="Nº de série (opcional)" aria-label={`Número de série: ${i.equipment?.name}`}
-                  className="sm:w-56 h-11 bg-zinc-950 border border-zinc-800 rounded-xl px-3 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-primary/50" />
+                <div className="flex flex-col gap-1.5 sm:w-64 sm:shrink-0">
+                  <input value={noSerialOf(i) ? '' : (serials[d.id] ?? d.serial_number ?? '')}
+                    onChange={e => setSerials(prev => ({ ...prev, [d.id]: e.target.value }))}
+                    disabled={noSerialOf(i)}
+                    placeholder={noSerialOf(i) ? 'Sem nº de série' : (i.quantity || 1) > 1 ? 'Nº de série (separe por vírgula)' : 'Nº de série'}
+                    aria-label={`Número de série: ${i.equipment?.name}`}
+                    className="h-11 bg-zinc-950 border border-zinc-800 rounded-xl px-3 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-primary/50 disabled:opacity-50" />
+                  <label className="flex items-center gap-2 text-xs text-zinc-400 cursor-pointer select-none">
+                    <input type="checkbox" checked={noSerialOf(i)} onChange={e => setNoSerial(prev => ({ ...prev, [d.id]: e.target.checked }))}
+                      className="h-4 w-4 accent-zinc-400" />
+                    Não tem nº de série
+                  </label>
+                </div>
               )}
             </li>
           );
@@ -603,11 +619,19 @@ function ExpeditionOrderCard({ group, today, unread, expanded, onToggle }: {
 
           {stage === 'picking' && (
             <>
-              {!allChecked && <p className="text-xs text-zinc-500">Marque cada item conforme separa. O nº de série é opcional.</p>}
-              <Button disabled={busy || !allChecked}
+              {(!allChecked || missingSerial > 0) && (
+                <p className="text-xs text-zinc-500">
+                  Marque cada item conforme separa e informe o nº de série (ou marque "Não tem nº de série"). Ele sai no contrato.
+                  {missingSerial > 0 && <span className="text-amber-300"> Falta em {missingSerial} {missingSerial === 1 ? 'item' : 'itens'}.</span>}
+                </p>
+              )}
+              <Button disabled={busy || !allChecked || missingSerial > 0}
                 onClick={() => {
-                  const filled = Object.fromEntries(Object.entries(serials).filter(([, v]) => v.trim()));
-                  run('finish_picking', 'Separação concluída. O contrato foi para assinatura.', { serials: filled });
+                  const payload = Object.fromEntries(shown.filter(i => i.delivery).map(i => [
+                    i.delivery!.id,
+                    { serial: noSerialOf(i) ? '' : serialOf(i), none: noSerialOf(i) },
+                  ]));
+                  run('finish_picking', 'Separação concluída. O contrato foi para assinatura.', { serials: payload });
                 }}
                 className="w-full sm:w-auto h-12 rounded-xl font-semibold gap-2 bg-emerald-600 hover:bg-emerald-500">
                 {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <><PackageCheck className="h-4 w-4" /> Concluir separação</>}

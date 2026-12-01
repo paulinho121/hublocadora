@@ -44,6 +44,8 @@ export interface ExpeditionItem {
     id: string;
     status: 'pending' | 'picking' | 'ready' | 'shipped' | 'delivered' | 'confirmed' | 'cancelled';
     serial_number: string | null;
+    /** Marcado como "sem nº de série" na separação (V61) */
+    no_serial?: boolean;
     reverse_logistics_status: string;
     return_method: 'dropoff' | 'pickup' | null;
     reverse_logistics_address: string | null;
@@ -91,7 +93,8 @@ export function useExpeditionOrders(enabled = true) {
 export async function runExpeditionAction(
   groupKey: string,
   action: ExpeditionAction,
-  opts: { serials?: Record<string, string>; token?: string; bookingId?: string } = {},
+  /** serials: { [deliveryId]: { serial, none } } — nº de série ou "sem nº de série" */
+  opts: { serials?: Record<string, { serial: string; none: boolean }>; token?: string; bookingId?: string } = {},
 ) {
   const { data, error } = await supabase.rpc('expedition_action', {
     p_group_key: groupKey,
