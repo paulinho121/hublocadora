@@ -8,7 +8,7 @@ import { supabase } from '@/lib/supabase';
 import { friendlyError } from '@/lib/errors';
 import { OrderProgress } from './OrderProgress';
 import { DriverTrackingModal } from './DriverTrackingModal';
-import { ReceiptPhotoGallery, ReceiptPhotoPicker, uploadReceiptPhotos } from './ReceiptPhotos';
+import { OrderPhotoGallery, StagePhotos, useOrderPhotos } from './OrderPhotos';
 
 /**
  * Andamento ÚNICO do pedido de uma locadora: todos os itens dela andam juntos
@@ -60,14 +60,17 @@ export function OrderFulfillmentPanel({ items, role, companyLabel }: OrderFulfil
   // Itens marcados como "sem nº de série" (por entrega)
   const [noSerial, setNoSerial] = useState<Record<string, boolean>>({});
   const [tracking, setTracking] = useState<any | null>(null);
-  // Fotos anexadas pelo cliente ao confirmar o recebimento
-  const [photos, setPhotos] = useState<File[]>([]);
-
   const live = fulfillmentItems(items);
   const stage = orderStage(items);
+  const lead = trackingItem(items);
+  const groupKey = lead ? (lead.project_id || lead.id) : '';
+  const photoCompany = lead?.company_id || '';
+  // Fotos do pedido: o cliente precisa de ao menos uma da chegada para confirmar
+  const { data: orderPhotos = [] } = useOrderPhotos(groupKey, photoCompany);
+  const receiptPhotos = orderPhotos.filter(p => p.stage === 'receipt').length;
+
   if (!stage || live.length === 0) return null;
 
-  const lead = trackingItem(items);
   const leadDelivery = getDelivery(lead);
   const delivery = lead?.delivery_method === 'delivery';
   const deliveryIds = live.map(i => getDelivery(i)?.id).filter(Boolean) as string[];
@@ -142,15 +145,7 @@ export function OrderFulfillmentPanel({ items, role, companyLabel }: OrderFulfil
 
   // Cliente: recebeu tudo
   const confirmReceipt = () => run(async () => {
-    // Primeiro as fotos: se não subirem, o recebimento não é confirmado e a pessoa tenta de novo
-    if (photos.length > 0) {
-      try {
-        await uploadReceiptPhotos(lead.project_id || lead.id, lead.company_id, photos);
-      } catch (e) {
-        throw new Error(`Não foi possível enviar as fotos. Tente de novo ou confirme sem fotos. (${friendlyError(e)})`);
-      }
-      setPhotos([]);
-    }
+    if (receiptPhotos === 0) throw new Error('Tire pelo menos uma foto dos equipamentos que chegaram.');
     for (const i of live) {
       const d = getDelivery(i);
       if (d?.status !== 'delivered') continue;
@@ -268,6 +263,12 @@ export function OrderFulfillmentPanel({ items, role, companyLabel }: OrderFulfil
             </div>
           )}
 
+          {/* Foto da saída: prova do que foi entregue (a expedição é obrigada; a locadora pode) */}
+          {(stage === 'ready' || stage === 'shipped') && lead && (
+            <StagePhotos groupKey={groupKey} companyId={photoCompany} stage="dispatch"
+              title="Fotos da saída" hint="Fotografe os equipamentos antes de sair. O cliente também vê." />
+          )}
+
           {stage === 'ready' && (delivery ? (
             <Button disabled={busy} onClick={ship} className="w-full sm:w-auto h-12 rounded-xl font-semibold gap-2">
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <><Truck className="h-4 w-4" /> Despachar pedido</>}
@@ -290,17 +291,22 @@ export function OrderFulfillmentPanel({ items, role, companyLabel }: OrderFulfil
       {/* ── Cliente: recebeu tudo ── */}
       {role === 'renter' && stage === 'delivered' && (
         <div className="space-y-4">
-          <ReceiptPhotoPicker files={photos} onChange={setPhotos} disabled={busy} />
-          <Button disabled={busy} onClick={confirmReceipt} className="w-full sm:w-auto h-12 rounded-xl font-semibold gap-2 bg-emerald-600 hover:bg-emerald-500">
+          <StagePhotos groupKey={groupKey} companyId={photoCompany} stage="receipt" required disabled={busy}
+            title="Fotos da chegada" hint="Fotografe os equipamentos como chegaram. Fica de prova para você e para a locadora." />
+          <Button disabled={busy || receiptPhotos === 0} onClick={confirmReceipt}
+            title={receiptPhotos === 0 ? 'Tire pelo menos uma foto dos equipamentos' : undefined}
+            className="w-full sm:w-auto h-12 rounded-xl font-semibold gap-2 bg-emerald-600 hover:bg-emerald-500">
             {busy
-              ? <><Loader2 className="h-4 w-4 animate-spin" /> {photos.length > 0 ? 'Enviando fotos…' : 'Confirmando…'}</>
-              : <><CheckCircle2 className="h-4 w-4" /> {photos.length > 0 ? `Recebi tudo — confirmar com ${photos.length} ${photos.length === 1 ? 'foto' : 'fotos'}` : 'Recebi tudo — confirmar'}</>}
+              ? <><Loader2 className="h-4 w-4 animate-spin" /> Confirmando…</>
+              : <><CheckCircle2 className="h-4 w-4" /> Recebi tudo — confirmar</>}
           </Button>
         </div>
       )}
 
-      {/* Depois de confirmado: as fotos ficam no pedido para as duas partes */}
-      {stage === 'confirmed' && lead && <ReceiptPhotoGallery groupKey={lead.project_id || lead.id} companyId={lead.company_id} />}
+      {/* Fotos de todas as etapas: o que saiu, o que chegou e o que voltou */}
+      {lead && !(role === 'provider' && (stage === 'ready' || stage === 'shipped')) && !(role === 'renter' && stage === 'delivered') && (
+        <OrderPhotoGallery groupKey={groupKey} companyId={photoCompany} />
+      )}
 
       {tracking && <DriverTrackingModal delivery={tracking} onClose={() => setTracking(null)} />}
     </section>

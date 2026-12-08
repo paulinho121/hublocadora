@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { format, parseISO, differenceInCalendarDays } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import {
-  Camera, CheckCircle2, ChevronDown, Inbox, MessageCircle, StickyNote, X, ClipboardCheck, ClipboardList, KeyRound, Loader2, LogOut, PackageCheck,
+  Boxes, Camera, CheckCircle2, ChevronDown, Inbox, MessageCircle, StickyNote, X, ClipboardCheck, ClipboardList, KeyRound, Loader2, LogOut, PackageCheck,
   PackageOpen, RefreshCw, RotateCcw, Search, Store, Truck, Volume2, VolumeX,
 } from 'lucide-react';
 
@@ -22,6 +22,8 @@ import { todayStr } from '@/lib/schedule';
 import { supabase } from '@/lib/supabase';
 import { OrderChatSheet } from '@/components/dashboard/OrderChatLauncher';
 import { ContractPanel } from '@/components/contracts/ContractPanel';
+import { ExpeditionStock } from '@/components/expedition/ExpeditionStock';
+import { OrderPhotoGallery, StagePhotos, useOrderPhotos } from '@/components/dashboard/OrderPhotos';
 
 /**
  * Painel da EXPEDIÇÃO: o funcionário da locadora recebe o pedido (aprova ou
@@ -123,6 +125,8 @@ export default function Expedition() {
   const { expedition } = useTenant();
   const { signOut } = useAuth();
   const { data = [], isLoading, isFetching, refetch, error } = useExpeditionOrders(!!expedition);
+  // Pedidos (fluxo do dia) ou Estoque (cadastro dos equipamentos)
+  const [view, setView] = useState<'pedidos' | 'estoque'>('pedidos');
   const [tab, setTab] = useState<Bucket>('novos');
   const [query, setQuery] = useState('');
   // Lista compacta: um pedido aberto por vez
@@ -219,8 +223,36 @@ export default function Expedition() {
       <main className="max-w-5xl mx-auto px-4 py-5 space-y-4 pb-[calc(env(safe-area-inset-bottom)+24px)]">
         <div>
           <h1 className="text-2xl font-bold text-white">Olá{expedition?.full_name ? `, ${expedition.full_name.split(' ')[0]}` : ''}</h1>
-          <p className="text-sm text-zinc-500">Receba os pedidos, separe, assine o contrato, envie e receba de volta. A tela atualiza sozinha.</p>
+          <p className="text-sm text-zinc-500">
+            {view === 'pedidos'
+              ? 'Receba os pedidos, separe, assine o contrato, envie e receba de volta. A tela atualiza sozinha.'
+              : 'Cadastre os equipamentos da locadora e ajuste a quantidade em estoque.'}
+          </p>
         </div>
+
+        {/* Pedidos | Estoque */}
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-zinc-900/60 border border-zinc-800" role="tablist" aria-label="Seção">
+          {([
+            { id: 'pedidos', label: 'Pedidos', icon: ClipboardList, badge: counts.novos },
+            { id: 'estoque', label: 'Estoque', icon: Boxes, badge: 0 },
+          ] as const).map(v => {
+            const Icon = v.icon;
+            const active = view === v.id;
+            return (
+              <button key={v.id} role="tab" aria-selected={active} onClick={() => setView(v.id)}
+                className={`h-11 rounded-xl flex items-center justify-center gap-2 text-sm font-semibold transition-colors ${
+                  active ? 'bg-primary text-white [--color-white:#fff]' : 'text-zinc-400 hover:text-white'
+                }`}>
+                <Icon className="h-4 w-4" /> {v.label}
+                {v.badge > 0 && !active && <span className="h-2 w-2 rounded-full bg-amber-400" aria-label="pedido novo" />}
+              </button>
+            );
+          })}
+        </div>
+
+        {view === 'estoque' && companyId && <ExpeditionStock companyId={companyId} />}
+
+        {view === 'pedidos' && <>
 
         {/* Abas com contagem */}
         <nav className="grid grid-cols-5 gap-1.5 sm:gap-2" aria-label="Etapas da expedição">
@@ -294,6 +326,7 @@ export default function Expedition() {
             })()}
           </div>
         )}
+        </>}
       </main>
     </div>
   );
@@ -313,6 +346,10 @@ function ExpeditionOrderCard({ group, today, unread, expanded, onToggle }: {
   const [noSerial, setNoSerial] = useState<Record<string, boolean>>({});
   const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [chatOpen, setChatOpen] = useState(false);
+  // Fotos de prova: saída (antes de despachar/entregar) e retorno (antes de encerrar)
+  const { data: photos = [] } = useOrderPhotos(expanded ? group.key : '', lead.company_id);
+  const dispatchPhotos = photos.filter(p => p.stage === 'dispatch').length;
+  const returnPhotos = photos.filter(p => p.stage === 'return_received').length;
 
   const delivery = lead.delivery_method === 'delivery';
   const contractOk = live.every(i => !i.contract_required || i.contract_signed);
@@ -386,12 +423,14 @@ function ExpeditionOrderCard({ group, today, unread, expanded, onToggle }: {
             inputMode="numeric" placeholder="Código do cliente" aria-label="Código de 4 dígitos do cliente"
             className="w-full h-12 bg-zinc-950 border border-zinc-800 rounded-xl pl-9 pr-3 text-lg font-bold tracking-[0.3em] text-white placeholder:text-sm placeholder:font-normal placeholder:tracking-normal placeholder:text-zinc-500 focus:outline-none focus:border-primary/50" />
         </div>
-        <Button disabled={busy || token.length < 4 || !contractOk} onClick={() => run('confirm_code', delivery ? 'Entrega confirmada.' : 'Retirada confirmada.', { token })}
+        <Button disabled={busy || token.length < 4 || !contractOk || dispatchPhotos === 0} onClick={() => run('confirm_code', delivery ? 'Entrega confirmada.' : 'Retirada confirmada.', { token })}
           className="h-12 rounded-xl font-semibold px-6 bg-emerald-600 hover:bg-emerald-500 gap-2">
           {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <><CheckCircle2 className="h-4 w-4" /> {label}</>}
         </Button>
       </div>
-      <p className="text-xs text-zinc-500">Peça ao cliente o código de 4 dígitos que aparece no pedido dele.</p>
+      <p className="text-xs text-zinc-500">
+        {dispatchPhotos === 0 ? 'Tire a foto da saída acima antes de confirmar. ' : ''}Peça ao cliente o código de 4 dígitos que aparece no pedido dele.
+      </p>
     </div>
   );
 
@@ -642,8 +681,14 @@ function ExpeditionOrderCard({ group, today, unread, expanded, onToggle }: {
           {/* Contrato: o cliente assina e a expedição contra-assina pela locadora (ou registra a via de papel) */}
           {stage === 'ready' && <ContractPanel bookings={group.items} role="provider" />}
 
+          {/* Foto da saída: obrigatória para despachar ou entregar */}
+          {((stage === 'ready' && contractOk) || stage === 'shipped') && (
+            <StagePhotos groupKey={group.key} companyId={lead.company_id} stage="dispatch" required disabled={busy}
+              title="Fotos da saída" hint="Fotografe os equipamentos (e o nº de série, se tiver) antes de sair. O cliente também vê." />
+          )}
+
           {stage === 'ready' && contractOk && delivery && (
-            <Button disabled={busy} onClick={() => run('ship', 'Pedido despachado.')} className="w-full sm:w-auto h-12 rounded-xl font-semibold gap-2">
+            <Button disabled={busy || dispatchPhotos === 0} onClick={() => run('ship', 'Pedido despachado.')} className="w-full sm:w-auto h-12 rounded-xl font-semibold gap-2">
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <><Truck className="h-4 w-4" /> Despachar pedido</>}
             </Button>
           )}
@@ -693,13 +738,25 @@ function ExpeditionOrderCard({ group, today, unread, expanded, onToggle }: {
 
           {stage === 'confirmed' && reverse === 'returned' && (
             <>
-              <p className="text-xs text-zinc-500">{allChecked ? 'Tudo conferido.' : 'Confira cada item (e o nº de série) e marque.'}</p>
-              <Button disabled={busy || !allChecked} onClick={() => run('return_complete', 'Locação encerrada.')}
+              <StagePhotos groupKey={group.key} companyId={lead.company_id} stage="return_received" required disabled={busy}
+                title="Fotos do retorno" hint="Fotografe os equipamentos como voltaram. Compare com as fotos da saída abaixo." />
+              <p className="text-xs text-zinc-500">
+                {allChecked ? 'Tudo conferido.' : 'Confira cada item (e o nº de série) e marque.'}
+                {returnPhotos === 0 ? ' Falta a foto do retorno.' : ''}
+              </p>
+              <Button disabled={busy || !allChecked || returnPhotos === 0} onClick={() => run('return_complete', 'Locação encerrada.')}
                 className="w-full sm:w-auto h-12 rounded-xl font-semibold gap-2 bg-emerald-600 hover:bg-emerald-500">
                 {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <><CheckCircle2 className="h-4 w-4" /> Conferido: encerrar locação</>}
               </Button>
             </>
           )}
+        </div>
+      )}
+
+      {/* Fotos de todas as etapas: comparar o que saiu com o que chegou e voltou */}
+      {photos.some(p => p.stage !== 'dispatch' || !(stage === 'ready' || stage === 'shipped')) && (
+        <div className="border-t border-zinc-800/70 p-4">
+          <OrderPhotoGallery groupKey={group.key} companyId={lead.company_id} />
         </div>
       )}
       </div>}

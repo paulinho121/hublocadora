@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { CalendarPlus, CheckCircle2, ListPlus, Loader2, MapPin, PackageCheck, RotateCcw, Store, Truck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { supabase } from '@/lib/supabase';
+import { StagePhotos, useOrderPhotos } from './OrderPhotos';
 
 /**
  * Logística reversa do pedido: devolução (cliente leva ou pede coleta) e prorrogação
@@ -50,6 +51,10 @@ export function OrderReturnPanel({ orders, onRequestChange }: { orders: any[]; /
   const ids = items.map(o => o.id);
   const idsKey = ids.join(',');
   const isRenter = order._direction === 'sent';
+  // Fotos da devolução: prova de como o equipamento voltou
+  const photoKey = order.project_id || order.id;
+  const { data: orderPhotos = [] } = useOrderPhotos(photoKey, order.company_id);
+  const returnSentPhotos = orderPhotos.filter(p => p.stage === 'return_sent').length;
   const [mode, setMode] = useState<'idle' | 'return' | 'extend'>('idle');
   const [method, setMethod] = useState<'dropoff' | 'pickup'>('dropoff');
   const [address, setAddress] = useState<string>(order.delivery_address || '');
@@ -247,6 +252,16 @@ export function OrderReturnPanel({ orders, onRequestChange }: { orders: any[]; /
               Cancelar devolução
             </Button>
           )}
+          {/* Cliente: pode mandar mais fotos enquanto a devolução não chega */}
+          {isRenter && ['requested', 'collecting', 'in_transit'].includes(reverse) && (
+            <StagePhotos groupKey={photoKey} companyId={order.company_id} stage="return_sent"
+              title="Fotos da devolução" hint="Como os equipamentos estão saindo de volta. A locadora também vê." />
+          )}
+          {/* Locadora: fotos de como voltou, na conferência */}
+          {!isRenter && reverse === 'returned' && (
+            <StagePhotos groupKey={photoKey} companyId={order.company_id} stage="return_received"
+              title="Fotos do retorno" hint="Fotografe os equipamentos ao conferir. Compare com as fotos da saída." />
+          )}
           {!isRenter && providerReturnActions()}
         </div>
       )}
@@ -303,10 +318,13 @@ export function OrderReturnPanel({ orders, onRequestChange }: { orders: any[]; /
               />
             </div>
           )}
+          <StagePhotos groupKey={photoKey} companyId={order.company_id} stage="return_sent" required disabled={busy}
+            title="Fotos da devolução" hint="Fotografe os equipamentos antes de devolver. Fica de prova para você e para a locadora." />
           <div className="flex gap-2 justify-end">
             <Button variant="ghost" onClick={() => setMode('idle')} className="h-11 text-zinc-400 text-[11px] font-bold">Voltar</Button>
             <Button
-              disabled={busy || (method === 'pickup' && !address.trim())}
+              disabled={busy || (method === 'pickup' && !address.trim()) || returnSentPhotos === 0}
+              title={returnSentPhotos === 0 ? 'Tire pelo menos uma foto dos equipamentos' : undefined}
               onClick={() => run(() => runAll(ids.map(id => () => supabase.rpc('request_booking_return', { p_booking_id: id, p_method: method, p_address: method === 'pickup' ? address.trim() : null }))), 'Devolução de todo o pedido solicitada. A locadora foi avisada.')}
               className="h-11 rounded-xl font-semibold text-[11px] px-6"
             >
